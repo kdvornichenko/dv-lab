@@ -16,6 +16,7 @@ import { type Database, type DbExecutor, payments, studentSections, students } f
 
 import { findStudentAccount } from '../auth/accounts.ts'
 import { lockTeacherTimeContext } from '../settings/settings.ts'
+import { readBalanceEnds } from './balance-ends.ts'
 import { standardBlocks } from './blocks.ts'
 import { cardFacts, type CardFacts, type CardReadContext } from './card-facts.ts'
 import { type CardRecord, cardColumns, toCardRow, toGender, toStudentDetail } from './card-rows.ts'
@@ -85,12 +86,26 @@ export async function listCards(
 		.from(students)
 		.orderBy(sql`lower(${students.displayName})`, students.id)
 	const facts = await cardFacts(executor, rows, context)
+	const ends = await readBalanceEnds(
+		executor,
+		context,
+		rows
+			.filter((row) => row.status === 'active')
+			.map((row) => ({
+				id: row.id,
+				balanceMinutes: requiredFacts(facts, row.id).balanceMinutes,
+				openingOn: row.openingBalanceOn,
+			}))
+	)
 	const [unassigned] = await executor
 		.select({ count: sql<number>`count(*)::int` })
 		.from(payments)
 		.where(isNull(payments.studentId))
 	return {
-		students: rows.map((row) => toCardRow(row, requiredFacts(facts, row.id))),
+		students: rows.map((row) => ({
+			...toCardRow(row, requiredFacts(facts, row.id)),
+			balanceEnds: ends.get(row.id) ?? null,
+		})),
 		unassignedPayments: unassigned?.count ?? 0,
 	}
 }

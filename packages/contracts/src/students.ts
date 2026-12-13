@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import type { StudentAccount } from './auth.ts'
 import type { NextLessonRead } from './calendar.ts'
+import type { ChatBalanceEnds } from './chat.ts'
 import { isDisplayNameLength, normalizeDisplayName } from './identity.ts'
 import type { LessonMarkKind, ScheduleLessonActions, ScheduleLessonOutcome, ScheduleOccurrenceRef } from './schedule.ts'
 
@@ -281,6 +282,7 @@ export type StudentRow = {
 	nextLessonAt: string | null
 	nextLesson: NextLessonRead
 	lastPayment?: StudentLastPayment | null
+	balanceEnds?: ChatBalanceEnds | null
 }
 
 export const STUDENT_LESSONS_DAYS_MAX = 366

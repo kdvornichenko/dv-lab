@@ -1,7 +1,7 @@
 import { CURRENCIES, type Currency, type StudentRow } from '@dv-lab/contracts'
 import { balanceState, type BalanceState } from '@dv-lab/core'
 
-export const SORT_KEYS = ['student', 'rate', 'balance', 'next'] as const
+export const SORT_KEYS = ['student', 'rate', 'balance', 'ends', 'next'] as const
 export const SORT_DIRECTIONS = ['asc', 'desc'] as const
 export const PRESENCE_VALUES = ['any', 'has', 'none'] as const
 export const BALANCE_STATES = [
@@ -84,9 +84,37 @@ function startOf(student: StudentRow) {
 	return student.nextLesson.result === 'known' ? Date.parse(student.nextLesson.startsAt) : 0
 }
 
+const NO_END_RANK = { beyond: 0, unavailable: 1, not_set: 2 } as const
+
+export type BalanceEndsView =
+	| { kind: 'on'; startsAt: string; date: string }
+	| { kind: 'now' }
+	| { kind: 'beyond' }
+	| { kind: 'unavailable' }
+	| { kind: 'not_set' }
+
+export function balanceEndsView(student: StudentRow): BalanceEndsView {
+	const ends = student.balanceEnds
+	if (ends === undefined || ends === null) return { kind: 'not_set' }
+	if (ends.state === 'now') return { kind: 'now' }
+	if (ends.state === 'on') return { kind: 'on', startsAt: ends.startsAt, date: ends.date }
+	return student.nextLesson.status.state === 'fresh' ? { kind: 'beyond' } : { kind: 'unavailable' }
+}
+
+function endsAt(student: StudentRow) {
+	const view = balanceEndsView(student)
+	return view.kind === 'on' ? Date.parse(view.startsAt) : view.kind === 'now' ? Number.NEGATIVE_INFINITY : 0
+}
+
+function noEndRank(student: StudentRow) {
+	const view = balanceEndsView(student)
+	return view.kind === 'on' || view.kind === 'now' ? -1 : NO_END_RANK[view.kind]
+}
+
 function isEmpty(student: StudentRow, key: SortKey) {
 	if (key === 'rate') return student.rateMinor === null
 	if (key === 'balance') return student.balanceMinutes === null
+	if (key === 'ends') return noEndRank(student) >= 0
 	if (key === 'next') return !hasLesson(student)
 	return false
 }
@@ -98,6 +126,11 @@ function compareValues(left: StudentRow, right: StudentRow, key: SortKey, sign: 
 		return codes !== 0 ? codes : sign * ((left.rateMinor ?? 0) - (right.rateMinor ?? 0))
 	}
 	if (key === 'balance') return sign * (lessonsOf(left) - lessonsOf(right))
+	if (key === 'ends') {
+		const leftAt = endsAt(left)
+		const rightAt = endsAt(right)
+		return leftAt === rightAt ? 0 : sign * (leftAt < rightAt ? -1 : 1)
+	}
 	return sign * (startOf(left) - startOf(right))
 }
 
@@ -111,6 +144,9 @@ function sortRows(rows: StudentRow[], state: StudentsViewState) {
 			if (leftEmpty !== rightEmpty) return leftEmpty ? 1 : -1
 			if (!leftEmpty) {
 				const order = compareValues(left, right, key, sign)
+				if (order !== 0) return order
+			} else if (key === 'ends') {
+				const order = noEndRank(left) - noEndRank(right)
 				if (order !== 0) return order
 			}
 		}
