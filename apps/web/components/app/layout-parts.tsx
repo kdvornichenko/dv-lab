@@ -1,7 +1,7 @@
 import type { ReactNode, Ref } from 'react'
 
+import { StarMark } from '@/components/app/star-mark'
 import { PageActions } from '@/components/app/topbar-slot'
-import { WorkspaceTile } from '@/components/sidebar-app/workspace-header'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Elevated } from '@/lib/elevated'
 import { cn } from '@/lib/utils'
@@ -12,7 +12,7 @@ export function CenteredPanel({ children }: { children: ReactNode }) {
 			<Elevated offset={1} shadowLevel={2} className="w-full max-w-sm rounded-2xl p-unit-1.5">
 				<div className="flex flex-col gap-unit-1.5">
 					<div className="flex items-center gap-2">
-						<WorkspaceTile>D</WorkspaceTile>
+						<StarMark />
 						<span className="text-title font-semibold text-foreground">dv-lab</span>
 					</div>
 					{children}

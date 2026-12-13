@@ -5,10 +5,8 @@ import { DropdownMenu, DropdownTrigger, DropdownContent } from '@/components/ui/
 import { SidebarMenu, SidebarMenuItem, SidebarMenuButton, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 import { fontWeights } from '@/lib/font-weight'
 import { useIcons } from '@/lib/icon-context'
-import { useShape } from '@/lib/shape-context'
 import { SIDEBAR_MENU_POPUP } from '@/lib/sidebar-menu-grid'
 import { useSize } from '@/lib/size-context'
-import { cn } from '@/lib/utils'
 
 export interface SidebarWorkspaceHeaderProps {
 	name: ReactNode
@@ -80,20 +78,5 @@ export function SidebarWorkspaceHeader({ name, tile, menu, checkedIndex }: Sideb
 				</DropdownMenu>
 			</SidebarMenuItem>
 		</SidebarMenu>
-	)
-}
-export function WorkspaceTile({ children, className }: { children: ReactNode; className?: string }) {
-	const shape = useShape()
-	return (
-		<span
-			className={cn(
-				'flex size-5 shrink-0 items-center justify-center bg-foreground text-[length:var(--fs-micro-compact,10px)] leading-[var(--lh-micro-compact,12px)] text-background',
-				shape.bgRadius >= 20 ? 'rounded-full' : 'rounded-md',
-				className
-			)}
-			style={{ fontVariationSettings: fontWeights.semibold }}
-		>
-			{children}
-		</span>
 	)
 }

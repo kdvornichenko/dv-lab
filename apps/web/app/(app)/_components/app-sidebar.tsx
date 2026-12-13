@@ -6,9 +6,10 @@ import { KeyRound, LogOut, UserRound } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 
+import { StarMark } from '@/components/app/star-mark'
 import { SidebarSearchField } from '@/components/sidebar-app/search-field'
 import { SidebarUserFooter } from '@/components/sidebar-app/user-footer'
-import { SidebarWorkspaceHeader, WorkspaceTile } from '@/components/sidebar-app/workspace-header'
+import { SidebarWorkspaceHeader } from '@/components/sidebar-app/workspace-header'
 import { MenuItem } from '@/components/ui/menu-item'
 import {
 	Sidebar,
@@ -54,7 +55,7 @@ export function AppSidebar({ account, onOpenSearch, onNavigate, pendingPath }: A
 		<>
 			<Sidebar variant={isMobile ? 'sidebar' : 'inset'}>
 				<SidebarHeader>
-					<SidebarWorkspaceHeader name="dv-lab" tile={<WorkspaceTile>D</WorkspaceTile>} />
+					<SidebarWorkspaceHeader name="dv-lab" tile={<StarMark />} />
 					<SidebarSearchField
 						placeholder="Search"
 						aria-label="Search sections and actions"
