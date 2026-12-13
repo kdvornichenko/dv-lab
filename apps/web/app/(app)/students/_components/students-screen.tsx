@@ -40,7 +40,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { TabItem, TabPanel, Tabs, TabsList } from '@/components/ui/tabs'
 import { apiRequest, peekApi } from '@/lib/api-client'
 import { Elevated } from '@/lib/elevated'
-import { yearInZone } from '@/lib/schedule-format'
+import { formatDate, yearInZone } from '@/lib/schedule-format'
 import { cn } from '@/lib/utils'
 
 import { CURRENCIES, type StudentRow, type StudentsResponse } from '@dv-lab/contracts'
@@ -53,6 +53,7 @@ import {
 	SORT_DIRECTIONS,
 	SORT_KEYS,
 	activeFilterCount,
+	balanceEndsView,
 	studentsView,
 	type SortKey,
 	type StudentsViewState,
@@ -86,6 +87,7 @@ export const studentColumns: SkeletonTableColumn[] = [
 			</div>
 		),
 	},
+	{ title: 'Balance ends', cell: <SkeletonLine className="w-24" /> },
 	{
 		title: 'Next lesson',
 		cellClassName: 'py-1',
@@ -112,6 +114,7 @@ const SORT_COLUMNS: { key: SortKey; label: string }[] = [
 	{ key: 'student', label: 'Student' },
 	{ key: 'rate', label: 'Rate per lesson' },
 	{ key: 'balance', label: 'Balance in lessons' },
+	{ key: 'ends', label: 'Balance ends' },
 	{ key: 'next', label: 'Next lesson' },
 ]
 
@@ -189,7 +192,7 @@ function StudentsTable({
 	}
 	return (
 		<Elevated ref={frame} offset={1} shadowLevel={2} className="w-0 min-w-full overflow-hidden rounded-2xl">
-			<Table className="min-w-160 text-body">
+			<Table className="min-w-210 text-body">
 				<TableHeader>
 					<TableRow className="hover:bg-transparent">
 						{SORT_COLUMNS.map((column) => (
@@ -238,6 +241,9 @@ function StudentsTable({
 										threshold={threshold}
 									/>
 								</TableCell>
+								<TableCell className="px-4 py-2 text-body tabular-nums">
+									<BalanceEndsCell student={student} currentYear={currentYear} />
+								</TableCell>
 								<TableCell className="px-4 py-1 text-body tabular-nums">
 									{student.nextLesson.result === 'none' && student.nextLesson.status.state === 'fresh' ? (
 										<span className="text-muted-foreground">None</span>
@@ -256,6 +262,21 @@ function StudentsTable({
 				</TableBody>
 			</Table>
 		</Elevated>
+	)
+}
+
+const BALANCE_ENDS_WORDS = {
+	now: 'Due now',
+	beyond: 'Beyond the schedule',
+	unavailable: 'Unavailable',
+	not_set: 'Not set',
+} as const
+
+function BalanceEndsCell({ student, currentYear }: { student: StudentRow; currentYear: number }) {
+	const view = balanceEndsView(student)
+	if (view.kind === 'on') return <span>{formatDate(view.date, currentYear)}</span>
+	return (
+		<span className={view.kind === 'now' ? undefined : 'text-muted-foreground'}>{BALANCE_ENDS_WORDS[view.kind]}</span>
 	)
 }
 

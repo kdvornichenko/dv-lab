@@ -26,6 +26,7 @@ import {
 } from '@dv-lab/core'
 import { type DbExecutor, students } from '@dv-lab/db'
 
+import { readBalanceEnds } from '../cards/balance-ends.ts'
 import type { CardReadContext } from '../cards/card-facts.ts'
 import { getCard, listCards } from '../cards/cards.ts'
 import { readStudentLessons } from '../cards/lessons-range.ts'
@@ -35,33 +36,6 @@ import { readLessonDay } from '../today/today.ts'
 export type ChatRecordsBlock = ChatFactsBlock | ChatLessonsBlock | ChatPaysSoonBlock | ChatLessonDatesBlock
 
 export type LessonDatesPeriod = { from: string; to: string }
-
-const BALANCE_ENDS_DAYS = 366
-
-async function readBalanceEnds(
-	executor: DbExecutor,
-	context: CardReadContext,
-	studentId: string,
-	balanceMinutes: number,
-	openingOn: string
-): Promise<ChatBalanceEnds> {
-	const zone = context.defaultTimeZone
-	const today = lessonDay(context.now, zone)
-	const earliest = addDays(today, -MARK_LOOKBACK_DAYS)
-	const from = startOfLessonDay(openingOn > earliest ? openingOn : earliest, zone)
-	const to = startOfLessonDay(addDays(today, BALANCE_ENDS_DAYS), zone)
-	const window = await readWindowBlocks(executor, context, { from, to, studentIds: [studentId] })
-	const lessons = window.blocks
-		.filter((block) => {
-			const kind = dateKind(block, context.now)
-			return kind === 'ahead' || kind === 'unmarked'
-		})
-		.map((block) => ({ startsAt: new Date(block.startsAt), durationMinutes: block.durationMinutes, ref: block.ref }))
-	const ends = balanceRunsOut(balanceMinutes, openingOn, lessons, zone)
-	if (ends.kind !== 'on') return { state: ends.kind }
-	const { startsAt, ref } = ends.lesson
-	return { state: 'on', date: lessonDay(startsAt, zone), startsAt: startsAt.toISOString(), ref }
-}
 
 async function factsOf(
 	executor: DbExecutor,
@@ -73,7 +47,9 @@ async function factsOf(
 	const balanceEnds =
 		card.balanceMinutes === null || openingOn === null
 			? null
-			: await readBalanceEnds(executor, context, card.id, card.balanceMinutes, openingOn)
+			: ((
+					await readBalanceEnds(executor, context, [{ id: card.id, balanceMinutes: card.balanceMinutes, openingOn }])
+				).get(card.id) ?? null)
 	return {
 		student: {
 			id: card.id,

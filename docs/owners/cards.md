@@ -5,6 +5,7 @@
 - Модуль карточек `apps/api/src/cards` владеет записью и чтением карточки, секций, словаря и оплат, аккаунтом карточки (`card-account.ts`). Для остатка он загружает сырые оплаты; отбор оплат и вычеты принадлежат `packages/core`. Из `auth/` он импортирует только `accounts.ts`, маршруты карточек и оплат — ещё `middleware.ts`.
 - Маршруты карточек: `/students` — карточки, `/students/:id/account*` — аккаунт карточки, `/payments` — оплаты. `StudentRow` — строка карточки, `StudentAccount` — аккаунт ученика.
 - `students.no_show_deducts` имеет `DEFAULT true`; PATCH карточки без `noShowDeducts` колонку не трогает.
+- Дата, к которой нужна оплата (урок, на котором остаток доходит до нуля, `balanceRunsOut` из core), — `apps/api/src/cards/balance-ends.ts` (`readBalanceEnds`, одно чтение `readWindowBlocks` на всех учеников): поле `balanceEnds` списка `GET /students` (колонка Balance ends) и факты ученика в чате (`chat/facts.ts`).
 - Производные факты карточки (остаток и `nextLessonAt`) считает `apps/api/src/cards/card-facts.ts`. Это единственная точка остатка для списка, профиля и Today: в `studentBalance` идут карточка через `toBalanceCard`, сырые оплаты и отметки из `loadMarkRows` (`schedule.md`). `schedule` не импортирует `cards`.
 
 ## Ревизии и оплаты
