@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { ArrowRight, Check, ChevronDown, ChevronUp, Info, Minus, RefreshCw, Repeat, TriangleAlert } from 'lucide-react'
+import { ArrowRight, Check, Info, Minus, RefreshCw, Repeat, TriangleAlert } from 'lucide-react'
 import Link from 'next/link'
 
 import { HISTORY_FAILED } from '@/components/app/google-calendar-state'
@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import type { ChatBulkMoveChange, ChatCalendarIssue, ChatChangeIssue, ChatChangeProposalBlock } from '@dv-lab/contracts'
 import { zonedParts } from '@dv-lab/core'
 
+import { ShowAll, useBatchList } from './batch-list'
 import { Caption, Header, ISSUE_LINES, Place, Spinner, useAutoCheck } from './calendar-proposal'
 import type { ChangeHandlers } from './messages'
 
@@ -30,8 +31,6 @@ export function isBulkMove(block: ChatChangeProposalBlock): block is BulkBlock {
 type Target = ChatBulkMoveChange['targets'][number]
 
 type Decision = 'confirm' | 'decline'
-
-const VISIBLE = 3
 
 const TOUCH = 'pointer-coarse:h-11'
 
@@ -174,9 +173,8 @@ function Targets({
 	year: number
 	listId: string
 }) {
-	const [open, setOpen] = useState(false)
-	const many = change.targets.length > VISIBLE
-	const shown = many && !open ? change.targets.slice(0, VISIBLE) : change.targets
+	const list = useBatchList(change.targets)
+	const { shown } = list
 	const froms = new Set(change.targets.map((target) => target.from))
 	return (
 		<>
@@ -194,21 +192,7 @@ function Targets({
 					))}
 				</ul>
 			</div>
-			{many ? (
-				<div className="pl-6">
-					<Button
-						variant="secondary"
-						size="compact"
-						className={cn('text-caption text-muted-foreground', TOUCH)}
-						trailingIcon={open ? ChevronUp : ChevronDown}
-						aria-expanded={open}
-						aria-controls={listId}
-						onClick={() => setOpen((value) => !value)}
-					>
-						{open ? 'Show fewer selected changes' : 'Show all selected changes'}
-					</Button>
-				</div>
-			) : null}
+			<ShowAll list={{ ...list, listId }} more="Show all selected changes" fewer="Show fewer selected changes" />
 		</>
 	)
 }

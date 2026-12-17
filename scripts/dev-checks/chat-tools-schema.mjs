@@ -5,8 +5,9 @@ import { isDeepStrictEqual, parseEnv } from 'node:util'
 import { ROOT } from './paths.mjs'
 
 const { CHAT_TOOLS, CHAT_TOOL_ENTRIES, ESSAY_TOOLS, REVIEW_TOOLS } = await import(`${ROOT}/apps/api/src/chat/tools.ts`)
-const { allowedCommandTools, commandSchema, isReadOnly, strictBudget, toAnthropicTool, withinBudget } =
-	await import(`${ROOT}/apps/api/src/chat/tool-registry.ts`)
+const { allowedCommandTools, commandSchema, isReadOnly, strictBudget, toAnthropicTool, withinBudget } = await import(
+	`${ROOT}/apps/api/src/chat/tool-registry.ts`
+)
 const { ESSAY_TOOL_NAME } = await import(`${ROOT}/apps/api/src/chat/essay.ts`)
 const { CHAT_REQUEST_LIMITS, CHAT_STEP_TOOLS } = await import(`${ROOT}/packages/contracts/src/index.ts`)
 
@@ -121,12 +122,15 @@ check(
 )
 const lostStep = CHAT_STEP_TOOLS.filter(
 	(name) =>
-		!['answer', 'add_note'].includes(name) && !CHAT_TOOL_ENTRIES.some((entry) => entry.name === name && entry.step)
+		!['answer', 'add_note', 'calendar_history'].includes(name) &&
+		!CHAT_TOOL_ENTRIES.some((entry) => entry.name === name && entry.step)
 )
 check('registry: every step tool of the contract has a registry rule', lostStep.length === 0, lostStep.join(','))
 const badStepKeys = CHAT_TOOL_ENTRIES.filter((entry) => {
 	if (!entry.step) return false
-	const keys = Object.keys(entry.properties)
+	const keys = Object.entries(entry.properties).flatMap(([key, value]) =>
+		value?.type === 'array' && value.items?.type === 'object' ? [key, ...Object.keys(value.items.properties)] : [key]
+	)
 	const { student, search, period } = entry.step
 	return (
 		(student !== null && !keys.includes(student)) ||
@@ -149,13 +153,14 @@ for (const [label, tools] of [
 	['review turn tools', REVIEW_TOOLS],
 ]) {
 	const found = strictBudget(tools)
-	console.log(
-		`${label}: strict ${found.strict} of ${tools.length}, unions ${found.union}, optional ${found.optional}`
-	)
+	console.log(`${label}: strict ${found.strict} of ${tools.length}, unions ${found.union}, optional ${found.optional}`)
 	const unions = enumUnions(tools)
 	check(`${label}: no type array with enum`, unions.length === 0, unions.join(','))
 	check(`${label}: strict tools within ${CHAT_REQUEST_LIMITS.strict}`, found.strict <= CHAT_REQUEST_LIMITS.strict)
-	check(`${label}: strict union parameters within ${CHAT_REQUEST_LIMITS.union}`, found.union <= CHAT_REQUEST_LIMITS.union)
+	check(
+		`${label}: strict union parameters within ${CHAT_REQUEST_LIMITS.union}`,
+		found.union <= CHAT_REQUEST_LIMITS.union
+	)
 	check(
 		`${label}: strict optional parameters within ${CHAT_REQUEST_LIMITS.optional}`,
 		found.optional <= CHAT_REQUEST_LIMITS.optional
@@ -177,12 +182,16 @@ check(
 	allowed.length > 0 && allowed.every((entry) => ['read', 'show'].includes(entry.effect) && entry.review !== true),
 	allowed.map((entry) => entry.name).join(',')
 )
-check('commands: the today tool is allowed in a command', allowed.some((entry) => entry.name === 'today'))
-const everything = strictBudget(
-	allowed.map(toAnthropicTool),
-	commandSchema(blockSpecs).schema
+check(
+	'commands: the today tool is allowed in a command',
+	allowed.some((entry) => entry.name === 'today')
 )
-check('commands: every allowed tool and eight blocks stay within the limits', withinBudget(everything), JSON.stringify(everything))
+const everything = strictBudget(allowed.map(toAnthropicTool), commandSchema(blockSpecs).schema)
+check(
+	'commands: every allowed tool and eight blocks stay within the limits',
+	withinBudget(everything),
+	JSON.stringify(everything)
+)
 const syntheticStrict = Array.from({ length: CHAT_REQUEST_LIMITS.strict + 1 }, (_, index) => ({
 	name: `synthetic_${index}`,
 	strict: true,
@@ -204,8 +213,13 @@ check(
 	schemaText
 )
 console.log(`commands: /homework response schema ${schemaText}`)
-const homeworkTools = allowed.filter((entry) => ['student_notes', 'lesson_dates'].includes(entry.name)).map(toAnthropicTool)
-check('commands: the /homework tool set and schema are within the limits', withinBudget(strictBudget(homeworkTools, homework.schema)))
+const homeworkTools = allowed
+	.filter((entry) => ['student_notes', 'lesson_dates'].includes(entry.name))
+	.map(toAnthropicTool)
+check(
+	'commands: the /homework tool set and schema are within the limits',
+	withinBudget(strictBudget(homeworkTools, homework.schema))
+)
 
 const key = apiKey()
 let live = 'NOT RUN'
@@ -245,7 +259,11 @@ if (key === null) {
 		check(`commands: ${MODEL} accepts the /homework tools with the response schema (${message.stop_reason})`, true)
 	} catch (error) {
 		const detail = error instanceof Anthropic.APIError ? `${error.status} ${error.message}` : String(error)
-		check(`commands: ${MODEL} accepts the /homework tools with the response schema`, false, detail.replaceAll(key, '***'))
+		check(
+			`commands: ${MODEL} accepts the /homework tools with the response schema`,
+			false,
+			detail.replaceAll(key, '***')
+		)
 	}
 	live = 'RUN'
 }

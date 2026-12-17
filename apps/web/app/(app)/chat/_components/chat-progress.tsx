@@ -34,7 +34,7 @@ export function stepWords(step: ChatStep): string {
 				return `Reading lessons from ${periodText(step.from, step.to, ' to ')}`
 			return step.tool === 'lesson_dates' ? 'Reading lessons since the last payment' : `Reading ${possessive} lessons`
 		case 'mark_lesson':
-			return `Marking ${possessive} lesson`
+			return step.studentName === undefined ? 'Marking lessons' : `Marking ${possessive} lesson`
 		case 'add_note':
 		case 'note_write':
 			return `Updating ${possessive} notes`
@@ -50,7 +50,7 @@ export function stepWords(step: ChatStep): string {
 		case 'propose_lesson_change':
 			return 'Preparing a lesson change'
 		case 'propose_payment':
-			return step.studentName === undefined ? 'Preparing a payment' : `Preparing ${possessive} payment`
+			return step.studentName === undefined ? 'Preparing payments' : `Preparing ${possessive} payment`
 		case 'student_payments':
 			return step.studentName === undefined ? 'Reading payments' : `Reading ${possessive} payments`
 		case 'propose_payment_delete':

@@ -13,6 +13,8 @@ import { cn } from '@/lib/utils'
 
 import type { ChatNoteChangeBlock } from '@dv-lab/contracts'
 
+import { TextLink } from './agent-links'
+import { ShowAll, useBatchList } from './batch-list'
 import { Caption, Header, Spinner, TOUCH } from './change-proposal'
 import type { ChangeHandlers } from './messages'
 
@@ -124,13 +126,13 @@ function icon(block: ChatNoteChangeBlock): ReactNode {
 const MARK: Record<'added' | 'removed' | 'same', { label: string; look: string }> = {
 	added: {
 		label: 'Added',
-		look: 'border-l-[3px] border-success bg-[color-mix(in_oklab,var(--success)_14%,transparent)] text-foreground',
+		look: 'bg-[color-mix(in_oklab,var(--success)_8%,transparent)] text-foreground',
 	},
 	removed: {
 		label: 'Removed',
-		look: 'border-l-[3px] border-destructive bg-[color-mix(in_oklab,var(--destructive)_12%,transparent)] text-muted-foreground line-through',
+		look: 'bg-[color-mix(in_oklab,var(--destructive)_8%,transparent)] text-muted-foreground line-through',
 	},
-	same: { label: 'Unchanged', look: 'border-l-[3px] border-transparent text-muted-foreground' },
+	same: { label: 'Unchanged', look: 'text-muted-foreground' },
 }
 
 function DiffLine({ kind, text }: { kind: 'added' | 'removed' | 'same'; text: string }) {
@@ -175,10 +177,32 @@ function Diff({ block, dim = false }: { block: ChatNoteChangeBlock; dim?: boolea
 	)
 }
 
-function Words({ block }: { block: ChatNoteChangeBlock }) {
+const ADDED_VISIBLE = 3
+
+function AddedLines({ block, flush = false }: { block: ChatNoteChangeBlock; flush?: boolean }) {
+	const lines = block.hunks.flatMap((hunk) => hunk.lines.filter((line) => line.kind === 'added'))
+	if (lines.length === 0) return null
+	const rest = Math.max(0, lines.length - ADDED_VISIBLE) + block.more
+	return (
+		<div data-slot="note-added" className={cn('flex flex-col gap-1', !flush && 'pl-6')}>
+			<div className="flex flex-col gap-0.5 border-l-2 border-border pl-3">
+				{lines.slice(0, ADDED_VISIBLE).map((line, index) => (
+					<p key={index} className="text-body wrap-anywhere whitespace-pre-wrap text-foreground">
+						{line.text === '' ? ' ' : line.text}
+					</p>
+				))}
+			</div>
+			{rest > 0 ? (
+				<p className="text-caption text-muted-foreground">{`and ${countWord(rest, 'more line', 'more lines')}`}</p>
+			) : null}
+		</div>
+	)
+}
+
+function Words({ block, flush = false }: { block: ChatNoteChangeBlock; flush?: boolean }) {
 	if (block.words.length === 0) return null
 	return (
-		<ul aria-label="Words" data-slot="note-words" className="flex flex-wrap gap-1.5 pl-6">
+		<ul aria-label="Words" data-slot="note-words" className={cn('flex flex-wrap gap-1.5', !flush && 'pl-6')}>
 			{block.words.map((word) => (
 				<li
 					key={word.termId}
@@ -289,7 +313,7 @@ function Receipt({ block, onUndo }: { block: ChatNoteChangeBlock; onUndo: Handle
 					text={undone ? 'Change undone.' : receiptSentence(block)}
 				/>
 				{caption === null ? null : <Caption>{caption}</Caption>}
-				{undone ? null : <Diff block={block} />}
+				{undone ? null : <AddedLines block={block} />}
 				{undone ? null : <Words block={block} />}
 				{block.undo === 'unavailable' ? <CantUndo block={block} /> : null}
 				<UndoAndLink block={block} onUndo={onUndo} />
@@ -510,5 +534,211 @@ export function ChatNoteChange({ block, ...handlers }: { block: ChatNoteChangeBl
 		<Receipt block={block} onUndo={handlers.onUndo} />
 	) : (
 		<Proposal block={block} {...handlers} />
+	)
+}
+
+export function groupsWithNotes(block: ChatNoteChangeBlock): boolean {
+	return block.mode === 'receipt' && block.change !== 'already'
+}
+
+function sectionCount(block: ChatNoteChangeBlock): string {
+	const lines = addedLines(block.hunks) + block.more
+	switch (block.change) {
+		case 'created':
+			return `New block, ${countWord(lines, 'line', 'lines')}`
+		case 'words_added':
+			return `+${countWord(wordCount(block), 'word', 'words')}`
+		case 'words_removed':
+			return `Removed ${countWord(wordCount(block), 'word', 'words')}`
+		case 'deleted':
+			return 'Deleted, it had no text'
+		default:
+			return `+${countWord(lines, 'line', 'lines')}`
+	}
+}
+
+function sectionName(block: ChatNoteChangeBlock): string {
+	return block.target.kind === 'block' ? block.target.blockName : 'Vocabulary'
+}
+
+function batchCaption(blocks: readonly ChatNoteChangeBlock[], undone: number): string {
+	const standing = blocks.filter((block) => block.undo !== 'undone')
+	const lines = standing
+		.filter((block) => block.change === 'updated' || block.change === 'created')
+		.reduce((total, block) => total + addedLines(block.hunks) + block.more, 0)
+	const words = standing
+		.filter((block) => block.change === 'words_added')
+		.reduce((total, block) => total + wordCount(block), 0)
+	const onlyLines = standing.every((block) => block.change === 'updated' || block.change === 'created')
+	const added = [
+		lines > 0 ? countWord(lines, 'line', 'lines') : null,
+		words > 0 ? countWord(words, 'word', 'words') : null,
+	]
+		.filter((part) => part !== null)
+		.join(', ')
+	const places = countWord(standing.length, 'place', 'places')
+	const counts = onlyLines
+		? `${countWord(standing.length, 'block', 'blocks')} changed, ${countWord(lines, 'line', 'lines')} added.`
+		: added === ''
+			? `${places} changed.`
+			: `${places} changed: ${added} added.`
+	return undone > 0 ? `${counts} ${undone} undone.` : counts
+}
+
+function NoteSection({
+	block,
+	busy,
+	onUndo,
+}: {
+	block: ChatNoteChangeBlock
+	busy: boolean
+	onUndo: (actionId: string) => Promise<void>
+}) {
+	const [pending, setPending] = useState(false)
+	const undone = block.undo === 'undone'
+	const link = linkOf(block)
+	const name = sectionName(block)
+
+	async function undo() {
+		if (busy || pending) return
+		setPending(true)
+		try {
+			await onUndo(block.actionId)
+		} finally {
+			setPending(false)
+		}
+	}
+
+	return (
+		<li
+			data-slot="note-batch-section"
+			data-undo={block.undo ?? 'none'}
+			className={cn('flex flex-col gap-1.5 border-b border-border py-2.5', undone && 'opacity-60')}
+		>
+			<div className="flex items-center gap-2">
+				<div className="min-w-0 flex-1">
+					{link === null ? (
+						<p className="text-body font-medium wrap-anywhere text-foreground">{name}</p>
+					) : (
+						<TextLink href={link.href} className="text-body font-medium wrap-anywhere text-foreground">
+							{name}
+						</TextLink>
+					)}
+				</div>
+				{undone ? (
+					<span className="flex shrink-0 items-center gap-1 text-caption text-muted-foreground">
+						<Undo2 size={14} aria-hidden />
+						Undone
+					</span>
+				) : (
+					<span className="shrink-0 text-caption text-muted-foreground tabular-nums">{sectionCount(block)}</span>
+				)}
+				{block.undo === 'available' ? (
+					<Button
+						variant="ghost"
+						size="icon-compact"
+						className="shrink-0 pointer-coarse:size-11"
+						disabled={busy || pending}
+						aria-busy={pending}
+						aria-label={`Undo: ${receiptSentence(block).replace(/\.$/, '')}`}
+						title={`Undo: ${name}`}
+						onClick={() => void undo()}
+					>
+						{pending ? <Spinner /> : <Undo2 aria-hidden />}
+					</Button>
+				) : null}
+			</div>
+			{undone ? (
+				<p className="text-caption text-muted-foreground">
+					{block.change === 'updated' ? 'Back to the text before the edit.' : undoneCaption(block)}
+				</p>
+			) : (
+				<>
+					{block.undo === 'unavailable' ? (
+						<p className="text-caption text-muted-foreground">
+							{block.target.kind === 'vocabulary' ? CANT_UNDO_WORDS : CANT_UNDO_BLOCK}
+						</p>
+					) : null}
+					<AddedLines block={block} flush />
+					<Words block={block} flush />
+				</>
+			)}
+		</li>
+	)
+}
+
+export function ChatNoteBatch({
+	blocks,
+	onUndo,
+}: {
+	blocks: readonly ChatNoteChangeBlock[]
+	onUndo: (actionId: string) => Promise<void>
+}) {
+	const [undoingAll, setUndoingAll] = useState(false)
+	const list = useBatchList(blocks)
+	const student = blocks[0]?.studentName ?? ''
+	const undoable = blocks.filter((block) => block.undo === 'available')
+	const undone = blocks.filter((block) => block.undo === 'undone').length
+	const allUndone = undone === blocks.length
+	const title = allUndone ? 'Notes change undone.' : `Updated ${student}'s notes.`
+
+	async function undoAll() {
+		if (undoingAll) return
+		setUndoingAll(true)
+		try {
+			for (const block of undoable) await onUndo(block.actionId)
+		} finally {
+			setUndoingAll(false)
+		}
+	}
+
+	return (
+		<Panel>
+			<div
+				role="group"
+				aria-label={title}
+				aria-busy={undoingAll}
+				data-slot="chat-note-batch"
+				data-undone={undone}
+				className="flex flex-col gap-2 px-4 py-3"
+			>
+				<div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+					<div className="min-w-0 flex-1">
+						<Header
+							icon={allUndone ? <Undo2 size={16} aria-hidden /> : <StickyNote size={16} aria-hidden />}
+							text={title}
+						/>
+					</div>
+					{undoable.length > 0 ? (
+						<Button
+							variant="secondary"
+							size="compact"
+							className={cn(TOUCH, 'max-sm:ml-6 max-sm:basis-auto')}
+							leadingIcon={undoingAll ? Spinner : Undo2}
+							disabled={undoingAll}
+							aria-label={undoingAll ? undefined : `Undo all ${countWord(undoable.length, 'change', 'changes')}`}
+							onClick={() => void undoAll()}
+						>
+							{undoingAll ? 'Undoing…' : 'Undo all'}
+						</Button>
+					) : null}
+				</div>
+				<p role="status" className="pl-6 text-caption text-muted-foreground">
+					{allUndone ? `${student}'s notes are back to the text before this edit.` : batchCaption(blocks, undone)}
+				</p>
+				{allUndone ? null : (
+					<>
+						<div className="pl-6">
+							<ul id={list.listId} className="border-t border-border">
+								{list.shown.map((block) => (
+									<NoteSection key={block.actionId} block={block} busy={undoingAll} onUndo={onUndo} />
+								))}
+							</ul>
+						</div>
+						<ShowAll list={list} more={`Show all ${blocks.length} changes`} fewer="Show fewer changes" />
+					</>
+				)}
+			</div>
+		</Panel>
 	)
 }

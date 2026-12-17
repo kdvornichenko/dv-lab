@@ -18,6 +18,7 @@ import {
 	undoResponse,
 	type AssistantSettingsResponse,
 	type ChatActionResultBlock,
+	type ChatBlock,
 	type ChatCalendarProposalBlock,
 	type ChatChangeProposalBlock,
 	type ChatConversation,
@@ -261,11 +262,29 @@ type ActionBlock =
 	| ChatReviewResultBlock
 	| ChatReviewOfferBlock
 
+function inBatch(
+	block: ChatBlock,
+	actionId: string,
+	update: (result: ChatActionResultBlock) => ChatActionResultBlock
+): ChatBlock {
+	if (block.type !== 'mark_batch') return block
+	return {
+		...block,
+		items: block.items.map((item) =>
+			item.state === 'marked' && item.result.actionId === actionId ? { ...item, result: update(item.result) } : item
+		),
+	}
+}
+
 function withBlock(messages: readonly ChatMessage[], next: ActionBlock): ChatMessage[] {
 	return messages.map((message) => ({
 		...message,
 		blocks: message.blocks.map((block) =>
-			block.type === next.type && block.actionId === next.actionId ? next : block
+			block.type === next.type && block.actionId === next.actionId
+				? next
+				: next.type === 'action_result'
+					? inBatch(block, next.actionId, () => next)
+					: block
 		),
 	}))
 }
@@ -311,7 +330,7 @@ function withUndo(messages: readonly ChatMessage[], actionId: string, undo: Chat
 		blocks: message.blocks.map((block) =>
 			(block.type === 'action_result' || block.type === 'calendar_proposal') && block.actionId === actionId
 				? { ...block, undo }
-				: block
+				: inBatch(block, actionId, (result) => ({ ...result, undo }))
 		),
 	}))
 }
@@ -563,7 +582,7 @@ export function useChat(initialConversationId: string | null, options: { startNe
 							blocks: [...message.blocks, event.block],
 						}))
 					)
-					if (event.block.type === 'action_result') {
+					if (event.block.type === 'action_result' || event.block.type === 'mark_batch') {
 						announceChange()
 						void calendar.store.refresh()
 					}

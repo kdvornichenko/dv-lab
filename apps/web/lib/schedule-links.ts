@@ -72,6 +72,7 @@ export function changeReceiptHref(block: ChatChangeProposalBlock): string | null
 		case 'remove_comment':
 			return change.lessonDate === null ? '/schedule' : lessonHref(change.lessonDate, change.lessonRef)
 		case 'bulk_move':
+		case 'record_payments':
 			return null
 	}
 }

@@ -6,14 +6,13 @@ import { Check, LoaderCircle } from 'lucide-react'
 import { m, useReducedMotion } from 'motion/react'
 import Link from 'next/link'
 
-import { HISTORY_FAILED, LESSON_DONE_LINE, READ_ISSUES } from '@/components/app/google-calendar-state'
 import { Panel } from '@/components/app/layout-parts'
 import { MarkdownView } from '@/components/app/markdown-view'
 import { useSecondZone } from '@/components/app/time-zone-picker'
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner'
 import { Button } from '@/components/ui/button'
 import { useMainTimeZone } from '@/lib/main-time-zone'
-import { formatTime, formatWhen, mainWhen, secondWhen, yearInZone } from '@/lib/schedule-format'
+import { formatTime, formatWhen, secondWhen, yearInZone } from '@/lib/schedule-format'
 import { spring } from '@/lib/springs'
 import { zoneLabel } from '@/lib/time-zones'
 
@@ -22,6 +21,7 @@ import {
 	REVIEW_COMMAND_TEXT,
 	type ChatBlock,
 	type ChatClarifyBlock,
+	type ChatNoteChangeBlock,
 	type ChatMessage,
 	type ChatRefusedBlock,
 	type MentionBinding,
@@ -34,12 +34,14 @@ import { CalendarEvents } from './calendar-events'
 import { CalendarProposal } from './calendar-proposal'
 import { ChangeProposal } from './change-proposal'
 import { ChatHelp } from './chat-help'
-import { ChatNoteChange } from './chat-note-change'
+import { ChatNoteBatch, ChatNoteChange, groupsWithNotes } from './chat-note-change'
 import { ChatProgress } from './chat-progress'
 import { ReviewFailed, ReviewOffer, ReviewResult, type ReviewHandlers } from './chat-review'
 import { CommandBlock } from './command-block'
 import { EssayFeedback, type EssayOutcome } from './essay-feedback'
 import { RecordBlockView, isRecordBlock } from './fact-blocks'
+import { MarkBatch } from './mark-batch'
+import { refusalNotice } from './refusal-notice'
 import { ReplyFooter } from './reply-footer'
 import type { FactsFollowUp } from './student-facts'
 import { StudentMention } from './student-mention'
@@ -79,102 +81,9 @@ function followedUp(messages: readonly ChatMessage[], index: number, studentId: 
 
 export type ActiveReply = { messageId: string | null; stopping: boolean }
 
-type Notice = { tone: 'info' | 'warning'; title: string; line?: string; settings?: boolean }
-
-const CALENDAR_STILL = 'Marks, notes and comments still work.'
-
-function notice(block: ChatRefusedBlock, secondZone: string | null): Notice {
-	switch (block.code) {
-		case 'lesson_done':
-			return {
-				tone: 'info',
-				title: LESSON_DONE_LINE,
-				line: 'Set the mark to Scheduled first, then ask again.',
-			}
-		case 'lesson_not_started': {
-			const zone = block.timeZone
-			const at = block.lessonStartsAt ? new Date(block.lessonStartsAt) : null
-			const line =
-				at !== null && zone !== undefined
-					? `This lesson is on ${mainWhen(at, zone, secondZone, yearInZone(new Date(), zone))}.`
-					: undefined
-			if (block.kind === 'comment')
-				return { tone: 'info', title: 'Comments can be added once the lesson has started.', line }
-			return { tone: 'info', title: 'You can mark a lesson once it has started.', line }
-		}
-		case 'outside_sync_window':
-			return {
-				tone: 'info',
-				title: READ_ISSUES.outside_sync_window,
-				line: CALENDAR_STILL,
-			}
-		case 'range_load_failed':
-			return { tone: 'warning', title: HISTORY_FAILED, line: 'Ask again in a moment.' }
-		case 'connection_required':
-			return {
-				tone: 'info',
-				title: READ_ISSUES.connection_required,
-				line: CALENDAR_STILL,
-				settings: true,
-			}
-		case 'command_pending':
-			return { tone: 'info', title: READ_ISSUES.command_pending }
-		case 'calendar_unavailable':
-			return {
-				tone: 'info',
-				title: READ_ISSUES.provider_unavailable,
-			}
-		case 'series_marked':
-			return {
-				tone: 'info',
-				title: 'This series has marked lessons on or after that date, so it cannot move from there.',
-				line: 'Lessons with a mark or a comment stay where they are. Choose a later date, or move one lesson.',
-			}
-		case 'lesson_changed':
-			return {
-				tone: 'warning',
-				title: 'This lesson changed after you asked. Nothing was changed.',
-				line: 'Ask again to use its current time.',
-			}
-		case 'mention_stale':
-			return { tone: 'warning', title: 'This student is no longer available. Choose a student again.' }
-		case 'out_of_phase':
-			return { tone: 'info', title: 'This change is not available in chat yet. Use the existing screen.' }
-		case 'budget_reached':
-			return { tone: 'info', title: 'Chat is paused because its monthly budget has been reached.' }
-		case 'budget_insufficient':
-			return { tone: 'info', title: 'Not enough budget for this request.' }
-		case 'not_found':
-			return block.kind === 'note'
-				? { tone: 'warning', title: 'This student is no longer available. Choose a student again.' }
-				: { tone: 'warning', title: 'Could not find this lesson. Nothing was changed.' }
-		case 'credits_unavailable':
-			return {
-				tone: 'info',
-				title: 'API credits unavailable',
-				line: 'The API account cannot admit this request. Check its billing status.',
-			}
-		case 'model_refused':
-			return {
-				tone: 'info',
-				title: 'The assistant declined to answer this request.',
-				line: 'Try asking in other words.',
-			}
-		case 'command_unavailable':
-			return { tone: 'info', title: 'This command is not available.' }
-		case 'command_too_large':
-			return { tone: 'info', title: 'This command needs too many tools. Edit it in Settings.' }
-		case 'command_rejected':
-			return { tone: 'info', title: 'The model rejected this command. Check its blocks in Settings.' }
-		case 'model_unavailable':
-		case 'provider_unavailable':
-			return { tone: 'info', title: 'Model settings are unavailable. Refresh before sending.' }
-	}
-}
-
 function Refused({ block }: { block: ChatRefusedBlock }) {
 	const [secondZone] = useSecondZone(block.timeZone ?? null)
-	const shown = notice(block, secondZone)
+	const shown = refusalNotice(block, secondZone)
 	return (
 		<Banner status={shown.tone} role="status" data-refusal={block.code}>
 			<BannerTitle>{shown.title}</BannerTitle>
@@ -289,6 +198,27 @@ function Clarify({
 	)
 }
 
+type Shown =
+	{ kind: 'block'; block: ChatBlock; index: number } | { kind: 'notes'; blocks: ChatNoteChangeBlock[]; index: number }
+
+function withNoteGroups(blocks: readonly ChatBlock[]): Shown[] {
+	const shown: Shown[] = []
+	blocks.forEach((block, index) => {
+		const last = shown.at(-1)
+		if (block.type === 'note_change' && groupsWithNotes(block)) {
+			if (last?.kind === 'notes' && last.blocks[0]?.studentId === block.studentId) last.blocks.push(block)
+			else shown.push({ kind: 'notes', blocks: [block], index })
+			return
+		}
+		shown.push({ kind: 'block', block, index })
+	})
+	return shown.map((item) =>
+		item.kind === 'notes' && item.blocks.length === 1 && item.blocks[0] !== undefined
+			? { kind: 'block', block: item.blocks[0], index: item.index }
+			: item
+	)
+}
+
 function Block({
 	block,
 	choice,
@@ -302,7 +232,7 @@ function Block({
 }: {
 	block: ChatBlock
 	choice: ChoiceState
-	onUndo: (actionId: string) => void
+	onUndo: (actionId: string) => Promise<void>
 	onChoose: (block: ChatClarifyBlock, reply: string) => void
 	calendar: CalendarHandlers
 	changes: ChangeHandlers
@@ -311,6 +241,7 @@ function Block({
 	followUp?: FactsFollowUp
 }) {
 	if (block.type === 'action_result') return <ActionResult block={block} onUndo={onUndo} />
+	if (block.type === 'mark_batch') return <MarkBatch block={block} onUndo={onUndo} />
 	if (block.type === 'clarify') return <Clarify block={block} state={choice} busy={replies.busy} onChoose={onChoose} />
 	if (block.type === 'calendar_proposal') return <CalendarProposal block={block} onUndo={onUndo} {...calendar} />
 	if (block.type === 'change_proposal')
@@ -574,7 +505,7 @@ export function Messages({
 	active,
 }: {
 	messages: readonly ChatMessage[]
-	onUndo: (actionId: string) => void
+	onUndo: (actionId: string) => Promise<void>
 	onChoose: (block: ChatClarifyBlock, reply: string) => void
 	calendar: CalendarHandlers
 	changes: ChangeHandlers
@@ -634,26 +565,27 @@ export function Messages({
 							/>
 							<ReplyText message={message} active={active} onAsk={replies.onAsk} />
 							{active?.messageId === message.id && active.stopping ? <Working label="Stopping reply…" /> : null}
-							{message.blocks
-								.filter((block) => block.type !== 'essay')
-								.map((block, index) => (
+							{withNoteGroups(message.blocks.filter((block) => block.type !== 'essay')).map((item) =>
+								item.kind === 'notes' ? (
+									<ChatNoteBatch key={item.blocks[0]?.actionId} blocks={item.blocks} onUndo={onUndo} />
+								) : (
 									<Block
 										key={
-											block.type === 'action_result' ||
-											block.type === 'calendar_proposal' ||
-											block.type === 'change_proposal' ||
-											block.type === 'note_change' ||
-											block.type === 'review_offer' ||
-											block.type === 'review_result'
-												? block.actionId
-												: `${message.id}-${index}`
+											item.block.type === 'action_result' ||
+											item.block.type === 'calendar_proposal' ||
+											item.block.type === 'change_proposal' ||
+											item.block.type === 'note_change' ||
+											item.block.type === 'review_offer' ||
+											item.block.type === 'review_result'
+												? item.block.actionId
+												: `${message.id}-${item.index}`
 										}
-										block={block}
+										block={item.block}
 										choice={
-											block.type === 'clarify'
+											item.block.type === 'clarify'
 												? choiceState(
-														block,
-														messages.slice(messageIndex + 1).find((item) => item.role === 'teacher') ?? null,
+														item.block,
+														messages.slice(messageIndex + 1).find((next) => next.role === 'teacher') ?? null,
 														messageIndex < messages.length - 1
 													)
 												: { kind: 'waiting' }
@@ -665,12 +597,13 @@ export function Messages({
 										reviews={reviews}
 										replies={replies}
 										followUp={
-											block.type === 'facts' && !followedUp(messages, messageIndex, block.facts.student.id)
+											item.block.type === 'facts' && !followedUp(messages, messageIndex, item.block.facts.student.id)
 												? { busy: replies.busy, onSend: replies.onFollowUp }
 												: undefined
 										}
 									/>
-								))}
+								)
+							)}
 							<UnfinishedReview
 								messages={messages}
 								index={messageIndex}

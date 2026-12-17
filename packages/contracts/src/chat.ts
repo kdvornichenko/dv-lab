@@ -322,6 +322,28 @@ export const chatActionResultBlock = z.strictObject({
 	undo: z.enum(CHAT_UNDO_STATES),
 })
 
+export const CHAT_BATCH_MAX = 20
+
+export const chatMarkBatchItem = z.discriminatedUnion('state', [
+	z.strictObject({ state: z.literal('marked'), result: chatActionResultBlock }),
+	z.strictObject({
+		state: z.literal('not_marked'),
+		studentName: z.string(),
+		studentId: z.uuid().optional(),
+		lessonStartsAt: calendarInstant.optional(),
+		timeZone: calendarTimeZone.optional(),
+		reason: z.enum([...CHAT_REFUSAL_CODES, 'ambiguous']),
+	}),
+])
+
+export const chatMarkBatchBlock = z.strictObject({
+	type: z.literal('mark_batch'),
+	items: z.array(chatMarkBatchItem).min(2).max(CHAT_BATCH_MAX),
+})
+
+export type ChatMarkBatchItem = z.infer<typeof chatMarkBatchItem>
+export type ChatMarkBatchBlock = z.infer<typeof chatMarkBatchBlock>
+
 export const chatClarifyOption = z.strictObject({
 	startsAt: calendarInstant,
 	date: calendarDate,
@@ -426,6 +448,7 @@ export const chatCalendarProposalBlock = z.strictObject({
 
 export const CHAT_CHANGE_OPERATIONS = [
 	'record_payment',
+	'record_payments',
 	'create_card',
 	'set_rate',
 	'archive_card',
@@ -622,8 +645,17 @@ export const chatBulkMoveChange = z.strictObject({
 	singlesLeft: z.number().int().min(0),
 })
 
+export const chatRecordPaymentsChange = z.strictObject({
+	operation: z.literal('record_payments'),
+	payments: z
+		.array(chatRecordPaymentChange.omit({ operation: true }))
+		.min(2)
+		.max(CHAT_BATCH_MAX),
+})
+
 export const chatChange = z.discriminatedUnion('operation', [
 	chatRecordPaymentChange,
+	chatRecordPaymentsChange,
 	chatCreateCardChange,
 	chatSetRateChange,
 	chatArchiveCardChange,
@@ -634,13 +666,18 @@ export const chatChange = z.discriminatedUnion('operation', [
 	chatSetDetailsChange,
 ])
 
-export const chatChangeReceipt = z.strictObject({ studentId: z.uuid(), paymentId: z.uuid().optional() })
+export const chatChangeReceipt = z.strictObject({
+	studentId: z.uuid(),
+	paymentId: z.uuid().optional(),
+	paymentIds: z.array(z.uuid()).optional(),
+})
 
 export const chatChangeProposalBlock = z.strictObject({
 	type: z.literal('change_proposal'),
 	actionId: z.uuid(),
 	state: z.enum(CHAT_CHANGE_STATES),
 	issue: chatChangeIssue.optional(),
+	issueIndex: z.number().int().min(0).optional(),
 	change: chatChange,
 	receipt: chatChangeReceipt.nullable(),
 })
@@ -948,6 +985,7 @@ export const chatReviewOfferBlock = z.strictObject({
 
 export const chatBlock = z.discriminatedUnion('type', [
 	chatActionResultBlock,
+	chatMarkBatchBlock,
 	chatClarifyBlock,
 	chatRefusedBlock,
 	chatCalendarProposalBlock,
@@ -1015,6 +1053,7 @@ export type ChatChangeState = (typeof CHAT_CHANGE_STATES)[number]
 export type ChatChangeIssue = z.infer<typeof chatChangeIssue>
 export type ChatChangeOperation = (typeof CHAT_CHANGE_OPERATIONS)[number]
 export type ChatBulkMoveChange = z.infer<typeof chatBulkMoveChange>
+export type ChatRecordPaymentsChange = z.infer<typeof chatRecordPaymentsChange>
 export type ChatDetailChange = z.infer<typeof chatDetailChange>
 export type ChatCalendarIssue = z.infer<typeof chatCalendarIssue>
 export type ChatUndoState = (typeof CHAT_UNDO_STATES)[number]

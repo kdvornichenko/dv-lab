@@ -7,6 +7,7 @@ import {
 	CHAT_ACTION_LINK_STUDENT_KINDS,
 	CHAT_CALENDAR_EVENTS_MAX,
 	CHAT_CHOICE_LABEL_MAX,
+	CHAT_BATCH_MAX,
 	CHAT_CHOICE_OPTIONS_MAX,
 	CHAT_CHOICE_OPTIONS_MIN,
 	CHAT_CHOICE_PROMPT_MAX,
@@ -30,6 +31,7 @@ import {
 	type ChatExcerptBlock,
 	type ChatLessonIntent,
 	type ChatLessonsBlock,
+	type ChatMarkBatchItem,
 	type EventTitlesResponse,
 	BLOCK_NAME_MAX_LENGTH,
 	CHAT_NOTE_WORDS_MAX,
@@ -130,10 +132,17 @@ const inputs = {
 		show: z.boolean(),
 	}),
 	mark_lesson: z.strictObject({
-		student_id: id,
-		outcome: z.enum(['done', 'no_show']),
-		date: nullable(date),
-		time: nullable(time),
+		marks: z
+			.array(
+				z.strictObject({
+					student_id: id,
+					outcome: z.enum(['done', 'no_show']),
+					date: nullable(date),
+					time: nullable(time),
+				})
+			)
+			.min(1)
+			.max(CHAT_BATCH_MAX),
 	}),
 	note_write: z.strictObject({
 		student_id: id,
@@ -177,12 +186,19 @@ const inputs = {
 		from: nullable(date),
 	}),
 	propose_payment: z.strictObject({
-		student_id: id,
-		amount_text: z.string().min(1).max(40),
-		currency: nullable(z.enum(CURRENCIES)),
-		paid_on: nullable(date),
-		lessons_text: nullable(z.string().min(1).max(20)),
-		note: nullable(z.string()),
+		payments: z
+			.array(
+				z.strictObject({
+					student_id: id,
+					amount_text: z.string().min(1).max(40),
+					currency: nullable(z.enum(CURRENCIES)),
+					paid_on: nullable(date),
+					lessons_text: nullable(z.string().min(1).max(20)),
+					note: nullable(z.string()),
+				})
+			)
+			.min(1)
+			.max(CHAT_BATCH_MAX),
 	}),
 	propose_student: z.strictObject({
 		display_name: z.string().min(1).max(200),
@@ -296,11 +312,21 @@ const PAYMENT_REFUSAL_NOTES: Record<string, string> = {
 		'The same payment is already shown in the chat and waits for the teacher. Do not call the tool again; tell the teacher in one short sentence that it waits for confirmation there.',
 }
 
-function refusal(code: string, operation: ChangeRequest['operation']): ToolOutcome {
+function refusal(code: string, operation: ChangeRequest['operation'], index?: number): ToolOutcome {
 	const note =
-		code === 'source_not_found' ? SOURCE_NOTE : operation === 'record_payment' ? PAYMENT_REFUSAL_NOTES[code] : undefined
+		code === 'source_not_found'
+			? SOURCE_NOTE
+			: code === 'already_proposed' && index !== undefined
+				? 'This payment of the batch already waits for the teacher in the chat. Call the tool again with the other payments only.'
+				: operation === 'record_payment' || operation === 'record_payments'
+					? PAYMENT_REFUSAL_NOTES[code]
+					: undefined
 	return {
-		content: JSON.stringify({ error: code, ...(note === undefined ? {} : { note }) }),
+		content: JSON.stringify({
+			error: code,
+			...(index === undefined ? {} : { payment_index: index, note_on_batch: 'Nothing of this batch was proposed.' }),
+			...(note === undefined ? {} : { note }),
+		}),
 		isError: true,
 		block: null,
 	}
@@ -602,7 +628,7 @@ function lessonIntent(intent: unknown): ChatLessonIntent | null {
 	return parsed.success ? parsed.data : null
 }
 
-function markRequest(input: z.infer<(typeof inputs)['mark_lesson']>): LocalRequest | null {
+function markRequest(input: MarkInput): LocalRequest | null {
 	const intent = lessonIntent({
 		kind: input.outcome,
 		studentId: input.student_id,
@@ -646,6 +672,16 @@ function changeReceipt(change: ChatChange): unknown {
 				student: change.studentName,
 				paid_on: change.paidOn,
 				note: `Do not call propose_payment again for the same payment. ${SHOWN_NOTE}`,
+			}
+		case 'record_payments':
+			return {
+				status: 'proposed',
+				payments: change.payments.map((payment, index) => ({
+					index,
+					student: payment.studentName,
+					paid_on: payment.paidOn,
+				})),
+				note: `All of them are recorded together when the teacher confirms. Do not call propose_payment again for these payments. ${SHOWN_NOTE}`,
 			}
 		case 'create_card':
 			return { status: 'proposed', student: change.displayName, note: SHOWN_NOTE }
@@ -780,8 +816,60 @@ async function openPage(context: ToolContext, input: z.infer<(typeof inputs)['op
 
 async function propose(context: ToolContext, request: ChangeRequest, cited: Cited = NO_CITE): Promise<ToolOutcome> {
 	const outcome = await proposeChange(context.db, context.chat, context.source, request, context.persist, cited)
-	if (outcome.kind === 'refused') return refusal(outcome.code, request.operation)
+	if (outcome.kind === 'refused') return refusal(outcome.code, request.operation, outcome.index)
 	return { content: JSON.stringify(receipt(outcome.block)), isError: false, block: outcome.block }
+}
+
+type MarkInput = z.infer<(typeof inputs)['mark_lesson']>['marks'][number]
+
+async function markBatch(context: ToolContext, marks: readonly MarkInput[]): Promise<ToolOutcome> {
+	if (marks.length === 1) return write(context, markRequest(marks[0]!))
+	const names = await studentNames(
+		context.db,
+		marks.map((mark) => mark.student_id)
+	)
+	const items: ChatMarkBatchItem[] = []
+	const results: unknown[] = []
+	await context.db.transaction(async (tx) => {
+		for (const [index, mark] of marks.entries()) {
+			const studentName = names.get(mark.student_id) ?? 'Student'
+			const request = markRequest(mark)
+			if (request === null) {
+				items.push({ state: 'not_marked', studentName, studentId: mark.student_id, reason: 'not_found' })
+				results.push({ index, error: 'invalid_arguments' })
+				continue
+			}
+			const captured: ChatBlock[] = []
+			const block = await executeIntent(tx, context.chat, context.source, request, async (_inner, shown) => {
+				captured.push(shown)
+			})
+			const shown = captured[0] ?? block
+			results.push({ index, ...(receipt(shown) as object) })
+			if (shown.type === 'action_result') items.push({ state: 'marked', result: shown })
+			else
+				items.push({
+					state: 'not_marked',
+					studentName,
+					studentId: mark.student_id,
+					...(shown.type === 'refused' && shown.lessonStartsAt !== undefined
+						? { lessonStartsAt: shown.lessonStartsAt }
+						: {}),
+					...(shown.type === 'refused' && shown.timeZone !== undefined ? { timeZone: shown.timeZone } : {}),
+					reason:
+						shown.type === 'refused'
+							? shown.code
+							: shown.type === 'clarify' && shown.options.length > 0
+								? 'ambiguous'
+								: 'not_found',
+				})
+		}
+		await context.persist(tx, { type: 'mark_batch', items })
+	})
+	return {
+		content: JSON.stringify({ results, note: SHOWN_NOTE }),
+		isError: !items.some((item) => item.state === 'marked'),
+		block: null,
+	}
 }
 
 async function write(context: ToolContext, request: LocalRequest | null): Promise<ToolOutcome> {
@@ -1056,19 +1144,28 @@ export const CHAT_TOOL_ENTRIES: readonly ChatToolEntry[] = [
 	}),
 	chatTool({
 		name: 'mark_lesson',
-		description:
-			'Mark one started lesson of a student as done (the student was at the lesson) or no_show (the student did not come). Date YYYY-MM-DD and time HH:MM are in the teacher time zone; null when the teacher did not say them.',
+		description: `Mark started lessons as done (the student was at the lesson) or no_show (the student did not come). Put every lesson the teacher named into marks of one call, at most ${CHAT_BATCH_MAX}; each mark is one lesson of one student. Date YYYY-MM-DD and time HH:MM are in the teacher time zone; null when the teacher did not say them. With several marks the result lists each by its index.`,
 		input: inputs.mark_lesson,
 		properties: {
-			student_id: string,
-			outcome: { type: 'string', enum: ['done', 'no_show'] },
-			date: nullableString,
-			time: nullableString,
+			marks: {
+				type: 'array',
+				items: {
+					type: 'object',
+					properties: {
+						student_id: string,
+						outcome: { type: 'string', enum: ['done', 'no_show'] },
+						date: nullableString,
+						time: nullableString,
+					},
+					required: ['student_id', 'outcome', 'date', 'time'],
+					additionalProperties: false,
+				},
+			},
 		},
 		strict: true,
 		effect: 'write',
 		step: studentStep,
-		run: (context, input) => write(context, markRequest(input)),
+		run: (context, input) => markBatch(context, input.marks),
 	}),
 	chatTool({
 		name: 'note_write',
@@ -1167,35 +1264,47 @@ export const CHAT_TOOL_ENTRIES: readonly ChatToolEntry[] = [
 	}),
 	chatTool({
 		name: 'propose_payment',
-		description:
-			'Propose recording a payment. amount_text is the amount, the number without the currency: as the teacher wrote it or worked out from what the teacher said (a sum of several amounts, the rate times the lessons, the amount of an earlier payment the teacher points to). currency: the one the teacher named, otherwise null: the app uses the currency of the student rate or rubles, so do not read the card for it. paid_on YYYY-MM-DD: set it whenever the teacher named a payment date ("May 10", "on October 16", "10.05", "the 16th"), with the year of the Now line, or the previous year when that date would be in the future, or the year the teacher wrote; null only when the teacher named no date, which means today. lessons_text: the number of lessons the teacher gave, otherwise null and the app works it out from the rate. note: other words of the teacher about this payment worth keeping with it, otherwise null. Nothing is recorded until the teacher confirms in the chat.',
+		description: `Propose recording payments. Put every payment the teacher named into payments of one call, at most ${CHAT_BATCH_MAX}; each item is one payment of one student. amount_text is the amount, the number without the currency: as the teacher wrote it or worked out from what the teacher said (a sum of several amounts, the rate times the lessons, the amount of an earlier payment the teacher points to). currency: the one the teacher named, otherwise null: the app uses the currency of the student rate or rubles, so do not read the card for it. paid_on YYYY-MM-DD: set it whenever the teacher named a payment date ("May 10", "on October 16", "10.05", "the 16th"), with the year of the Now line, or the previous year when that date would be in the future, or the year the teacher wrote; null only when the teacher named no date, which means today. lessons_text: the number of lessons the teacher gave, otherwise null and the app works it out from the rate. note: other words of the teacher about this payment worth keeping with it, otherwise null. Nothing is recorded until the teacher confirms in the chat. With several payments the result lists each by its index.`,
 		input: inputs.propose_payment,
 		properties: {
-			student_id: string,
-			amount_text: string,
-			currency: { anyOf: [{ type: 'string', enum: [...CURRENCIES] }, { type: 'null' }] },
-			paid_on: nullableString,
-			lessons_text: nullableString,
-			note: nullableString,
+			payments: {
+				type: 'array',
+				items: {
+					type: 'object',
+					properties: {
+						student_id: string,
+						amount_text: string,
+						currency: { anyOf: [{ type: 'string', enum: [...CURRENCIES] }, { type: 'null' }] },
+						paid_on: nullableString,
+						lessons_text: nullableString,
+						note: nullableString,
+					},
+					required: ['student_id', 'amount_text', 'currency', 'paid_on', 'lessons_text', 'note'],
+					additionalProperties: false,
+				},
+			},
 		},
 		cites: 'replaces',
 		strict: true,
 		effect: 'propose',
 		step: studentStep,
-		run: (context, input, cited) =>
-			propose(
+		run: (context, input, cited) => {
+			const payments = input.payments.map((payment) => ({
+				studentId: payment.student_id,
+				amountText: payment.amount_text,
+				currency: payment.currency,
+				paidOn: payment.paid_on,
+				lessonsText: payment.lessons_text,
+				note: payment.note,
+			}))
+			return propose(
 				context,
-				{
-					operation: 'record_payment',
-					studentId: input.student_id,
-					amountText: input.amount_text,
-					currency: input.currency,
-					paidOn: input.paid_on,
-					lessonsText: input.lessons_text,
-					note: input.note,
-				},
+				payments.length === 1
+					? { operation: 'record_payment', ...payments[0]! }
+					: { operation: 'record_payments', payments },
 				cited
-			),
+			)
+		},
 	}),
 	chatTool({
 		name: 'propose_student',

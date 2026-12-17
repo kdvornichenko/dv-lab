@@ -576,7 +576,13 @@ async function originalBlock(
 ): Promise<UndoBlock | null> {
 	const reply = await replyOf(executor, accountId, action.messageId)
 	if (reply === null) return null
-	const block = blocksOf(reply).find((item) => isUndoBlock(item) && item.actionId === action.id)
+	const block = blocksOf(reply)
+		.flatMap((item) =>
+			item.type === 'mark_batch'
+				? item.items.flatMap((entry) => (entry.state === 'marked' ? [entry.result] : []))
+				: [item]
+		)
+		.find((item) => isUndoBlock(item) && item.actionId === action.id)
 	return isUndoBlock(block) ? block : null
 }
 

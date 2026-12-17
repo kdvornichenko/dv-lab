@@ -297,13 +297,17 @@ function plan(body) {
 		const studentId = /student_id: ([0-9a-f-]{36})/.exec(content)?.[1] ?? null
 		const amount = /amount:\s*(\S+)/.exec(content.slice(messageAt(content)))?.[1] ?? null
 		const input = {
-			student_id: studentId,
 			replaces: null,
-			amount_text: amount,
-			currency: null,
-			paid_on: null,
-			lessons_text: null,
-			note: null,
+			payments: [
+				{
+					student_id: studentId,
+					amount_text: amount,
+					currency: null,
+					paid_on: null,
+					lessons_text: null,
+					note: null,
+				},
+			],
 		}
 		return {
 			blocks: [{ kind: 'tool', id: `toolu_fake_${++state.ids}`, name: 'propose_payment', input }],

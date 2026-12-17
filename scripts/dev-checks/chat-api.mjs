@@ -3463,7 +3463,7 @@ async function sectionPrompts(ctx) {
 
 		const CUSTOM_ESSAY = 'Custom essay wording for the prompts check: give short qualitative feedback.'
 		await saveCommandPrompt(db, accountId, '/essay', CUSTOM_ESSAY, 0)
-		fake.script.push(use('propose_payment', { student_id: card, amount_text: '100' }), say('Feedback.'))
+		fake.script.push(use('propose_payment', { payments: [{ student_id: card, amount_text: '100' }] }), say('Feedback.'))
 		const essay = await turn(await fresh(), '/essay The essay text written by a student.')
 		const essayResult = essay.requests[1]?.messages.at(-1)?.content?.[0]
 		check(
@@ -4007,7 +4007,7 @@ async function sectionCommandTurn(ctx) {
 		)
 
 		fake.script.push(
-			use('propose_payment', { student_id: card, amount_text: '100' }),
+			use('propose_payment', { payments: [{ student_id: card, amount_text: '100' }] }),
 			jsonReply({ block_1: ['1. Read'], block_2: 'Hi' })
 		)
 		const guarded = await turn(await fresh(), `/homework @${name}`, [binding])
