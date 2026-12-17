@@ -55,9 +55,14 @@ const calendarUndo = z.object({ issue: chatCalendarIssue.optional() }).nullable(
 export const changeProgress = z.object({
 	kind: z.enum(['proposed', 'applied', 'declined', 'stale', 'failed']),
 	issue: z.enum(CHAT_CHANGE_ISSUES).optional(),
+	index: z.number().int().min(0).optional(),
 })
 
-const changeAfter = z.object({ paymentId: z.uuid().optional(), studentId: z.uuid().optional() })
+const changeAfter = z.object({
+	paymentId: z.uuid().optional(),
+	paymentIds: z.array(z.uuid()).optional(),
+	studentId: z.uuid().optional(),
+})
 
 const bulkChildProgress = z.object({
 	state: z.enum(CHAT_BULK_TARGET_STATES),
@@ -156,20 +161,35 @@ export function changeView(block: ChatChangeProposalBlock, action: ActionUndo): 
 	if (block.change.operation === 'bulk_move') return bulkView(block, block.change, action)
 	const progress = changeProgress.safeParse(action.result)
 	if (!progress.success) return block
-	const { kind, issue } = progress.data
-	const { issue: _issue, ...rest } = block
+	const { kind, issue, index } = progress.data
+	const { issue: _issue, issueIndex: _issueIndex, ...rest } = block
 	if (kind === 'applied') {
 		const after = changeAfter.safeParse(action.after ?? {})
 		const paymentId = after.success ? after.data.paymentId : undefined
-		const proposed = 'studentId' in block.change ? block.change.studentId : undefined
+		const paymentIds = after.success ? after.data.paymentIds : undefined
+		const proposed =
+			'studentId' in block.change
+				? block.change.studentId
+				: block.change.operation === 'record_payments'
+					? block.change.payments[0]?.studentId
+					: undefined
 		const studentId = (after.success ? after.data.studentId : undefined) ?? proposed
 		return {
 			...rest,
 			state: 'applied',
-			receipt: studentId === undefined ? null : { studentId, ...(paymentId ? { paymentId } : {}) },
+			receipt:
+				studentId === undefined
+					? null
+					: { studentId, ...(paymentId ? { paymentId } : {}), ...(paymentIds ? { paymentIds } : {}) },
 		}
 	}
-	return { ...rest, state: kind, ...(kind === 'stale' && issue ? { issue } : {}), receipt: null }
+	return {
+		...rest,
+		state: kind,
+		...(kind === 'stale' && issue ? { issue } : {}),
+		...(index === undefined || (kind !== 'stale' && kind !== 'failed') ? {} : { issueIndex: index }),
+		receipt: null,
+	}
 }
 
 const noteUndoIssue = z.object({ issue: z.enum(CHAT_NOTE_ISSUES).optional() }).nullable()
@@ -221,6 +241,15 @@ const ACTION_BLOCKS: ReadonlySet<ChatBlock['type']> = new Set([
 
 export function withUndo(blocks: readonly ChatBlock[], actions: ReadonlyMap<string, ActionUndo>): ChatBlock[] {
 	return blocks.map((block) => {
+		if (block.type === 'mark_batch')
+			return {
+				...block,
+				items: block.items.map((item) => {
+					if (item.state !== 'marked') return item
+					const action = actions.get(item.result.actionId)
+					return action ? { ...item, result: { ...item.result, undo: undoState(action) } } : item
+				}),
+			}
 		if (
 			block.type !== 'action_result' &&
 			block.type !== 'calendar_proposal' &&
@@ -328,7 +357,13 @@ export function blocksOf(row: MessageRow): ChatBlock[] {
 
 async function actionsOf(executor: DbExecutor, rows: readonly MessageRow[]): Promise<Map<string, ActionUndo>> {
 	const ids = rows.flatMap((row) =>
-		blocksOf(row).flatMap((block) => ('actionId' in block && ACTION_BLOCKS.has(block.type) ? [block.actionId] : []))
+		blocksOf(row).flatMap((block) =>
+			block.type === 'mark_batch'
+				? block.items.flatMap((item) => (item.state === 'marked' ? [item.result.actionId] : []))
+				: 'actionId' in block && ACTION_BLOCKS.has(block.type)
+					? [block.actionId]
+					: []
+		)
 	)
 	if (ids.length === 0) return new Map()
 	const found = await executor

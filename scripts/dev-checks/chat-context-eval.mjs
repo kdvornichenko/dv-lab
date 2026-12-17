@@ -342,7 +342,11 @@ function liveProposals(conversationIds) {
 	if (conversationIds.length === 0) return []
 	return sql(
 		`select conversation_id as conv, target from chat_actions where conversation_id in (${conversationIds.map(quote).join(', ')}) and kind = 'change' and state = 'proposed' and target->>'operation' <> 'review_offer' order by created_at`
-	).rows
+	).rows.flatMap((row) =>
+		row.target?.operation === 'record_payments'
+			? row.target.payments.map((payment) => ({ conv: row.conv, target: payment }))
+			: [row]
+	)
 }
 
 const pay = (student, amount, extra = {}) => ({ op: 'record_payment', student, amount, ...extra })

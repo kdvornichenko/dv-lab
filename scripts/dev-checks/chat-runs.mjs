@@ -1108,7 +1108,7 @@ async function main() {
 	const lessonId = sql(
 		`insert into lessons (student_id, starts_at, duration_minutes, status) values (${quote(studentId)}, ${quote(startsAt)}, 60, 'scheduled') returning id`
 	).rows[0].id
-	const markInput = { student_id: studentId, outcome: 'done', date: wall.date, time: wall.time }
+	const markInput = { marks: [{ student_id: studentId, outcome: 'done', date: wall.date, time: wall.time }] }
 
 	fake.script.push(say('Привет. У ученика осталось 3 урока. Дальше работайте над Unit 5.'))
 	const first = await conversation()
@@ -1193,7 +1193,7 @@ async function main() {
 	const actionsBefore = sql(`select count(*)::int as n from chat_actions where conversation_id = ${quote(first)}`)
 		.rows[0].n
 	fake.script.push(
-		use('mark_lesson', { student_id: 'not-a-student', outcome: 'done', date: null, time: null }),
+		use('mark_lesson', { marks: [{ student_id: 'not-a-student', outcome: 'done', date: null, time: null }] }),
 		capture(say('I could not do that.'))
 	)
 	const invalid = await settled((await ask(first, 'Mark it again')).json.turn.id)
@@ -1206,6 +1206,46 @@ async function main() {
 			JSON.stringify(markOf(lessonId)) === JSON.stringify(marksBefore) &&
 			sql(`select count(*)::int as n from chat_actions where conversation_id = ${quote(first)}`).rows[0].n ===
 				actionsBefore
+	)
+
+	const laterWall = core.zonedParts(new Date(Date.now() + 90 * 60000), zone)
+	const laterStartsAt = core.zonedInstant(laterWall.date, laterWall.time, zone).toISOString()
+	sql(
+		`insert into lessons (student_id, starts_at, duration_minutes, status) values (${quote(studentId)}, ${quote(laterStartsAt)}, 60, 'scheduled')`
+	)
+	fake.script.push(
+		use('mark_lesson', {
+			marks: [
+				{ student_id: studentId, outcome: 'done', date: wall.date, time: wall.time },
+				{ student_id: studentId, outcome: 'done', date: laterWall.date, time: laterWall.time },
+			],
+		}),
+		capture(say('Done.'))
+	)
+	const batchTurn = await settled((await ask(first, 'Mark both lessons')).json.turn.id)
+	const batchReply = replyOf(batchTurn.id)
+	const batch = batchReply.blocks.find((block) => block.type === 'mark_batch')
+	const [savedItem, skippedItem] = batch?.items ?? []
+	check(
+		'two marks in one call give one mark_batch block: the started one saved, the future one not found among started lessons',
+		batchReply.blocks.filter((block) => block.type === 'mark_batch' || block.type === 'action_result').length === 1 &&
+			savedItem?.state === 'marked' &&
+			savedItem.result.mark === 'done' &&
+			skippedItem?.state === 'not_marked' &&
+			skippedItem.reason === 'not_found' &&
+			markOf(lessonId)?.kind === 'done',
+		JSON.stringify(batchReply.blocks)
+	)
+	const rowUndo = await as('POST', `/chat/actions/${savedItem?.result?.actionId}/undo`, { requestId: randomUUID() })
+	const reread = await as('GET', `/chat/conversations/${first}`)
+	const rereadBatch = reread.json?.messages?.flatMap((item) => item.blocks).find((block) => block.type === 'mark_batch')
+	check(
+		'Undo of one batch row returns that lesson to none and the reread batch shows the row undone',
+		rowUndo.status === 200 &&
+			rowUndo.json.block.undo === 'done' &&
+			markOf(lessonId)?.kind === 'none' &&
+			rereadBatch?.items[0]?.result?.undo === 'done',
+		JSON.stringify({ status: rowUndo.status, rereadBatch })
 	)
 
 	await saveAssistantSettings(db, accountId, { monthlyCapUsd: '0.01' })

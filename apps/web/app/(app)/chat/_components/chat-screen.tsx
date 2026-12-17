@@ -120,7 +120,7 @@ function Thread({
 	onCommand,
 }: {
 	state: ThreadState
-	onUndo: (actionId: string) => void
+	onUndo: (actionId: string) => Promise<void>
 	onChoose: (block: ChatClarifyBlock, reply: string) => void
 	onRefresh: () => void
 	calendar: CalendarHandlers
@@ -455,7 +455,7 @@ export function ChatScreen({
 									{studentId === null ? null : <StudentRecords key={studentId} studentId={studentId} />}
 									<Thread
 										state={chat.thread}
-										onUndo={(actionId) => void chat.undo(actionId)}
+										onUndo={chat.undo}
 										onChoose={(block, reply) => void choose(block, reply)}
 										onRefresh={chat.reloadThread}
 										calendar={{

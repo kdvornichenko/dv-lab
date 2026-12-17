@@ -1,4 +1,4 @@
-import { and, eq, isNull, like, lte, ne, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, like, lte, ne, notLike, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 
 import {
@@ -9,6 +9,7 @@ import {
 	type ChatNoteChangeBlock,
 	type ChatReviewOfferBlock,
 	type Currency,
+	CHAT_BATCH_MAX,
 	CURRENCIES,
 	currencyFor,
 	calendarDate,
@@ -59,8 +60,7 @@ import { applyNoteChange, noteTargets } from './change-notes.ts'
 import { blocksOf, changeView, insertAction, noteChangeView, repliesOf, reviewOfferView } from './messages.ts'
 import { type Cited, NO_CITE, messagePrefix, proposalPrefix } from './refs.ts'
 
-type PaymentRequest = {
-	operation: 'record_payment'
+type PaymentFields = {
 	studentId: string
 	amountText: string
 	currency: Currency | null
@@ -69,7 +69,13 @@ type PaymentRequest = {
 	note: string | null
 }
 
-export type ChangeRequest = PaymentRequest | CardChangeRequest | DeletionRequest | BulkMoveRequest
+type PaymentRequest = PaymentFields & { operation: 'record_payment' }
+
+type PaymentsRequest = { operation: 'record_payments'; payments: PaymentFields[] }
+
+type RecordPaymentChange = Extract<ChatChangeProposalBlock['change'], { operation: 'record_payment' }>
+
+export type ChangeRequest = PaymentRequest | PaymentsRequest | CardChangeRequest | DeletionRequest | BulkMoveRequest
 
 export type ChangeRefusal =
 	| 'amount_not_in_message'
@@ -85,7 +91,7 @@ export type ChangeRefusal =
 	| BulkRefusal
 
 export type ProposeOutcome =
-	{ kind: 'proposed'; block: ChatChangeProposalBlock } | { kind: 'refused'; code: ChangeRefusal }
+	{ kind: 'proposed'; block: ChatChangeProposalBlock } | { kind: 'refused'; code: ChangeRefusal; index?: number }
 
 export type ChangeOutcome =
 	| { kind: 'ok'; block: ChatChangeProposalBlock | ChatCalendarProposalBlock | ProposalBlock }
@@ -108,10 +114,18 @@ const paymentTarget = z.strictObject({
 	}),
 })
 
+const paymentsTarget = z.strictObject({
+	operation: z.literal('record_payments'),
+	payments: z.array(paymentTarget).min(2).max(CHAT_BATCH_MAX),
+})
+
+type PaymentsTarget = z.infer<typeof paymentsTarget>
+
 const reviewOfferTarget = z.strictObject({ operation: z.literal('review_offer'), studentId: z.uuid() })
 
 const storedTarget = z.discriminatedUnion('operation', [
 	paymentTarget,
+	paymentsTarget,
 	reviewOfferTarget,
 	...cardTargets,
 	...deletionTargets,
@@ -245,7 +259,14 @@ async function cardOf(executor: DbExecutor, studentId: string) {
 	return row ?? null
 }
 
-async function alreadyProposed(tx: DbExecutor, context: ChatContext, source: ActionSource, target: PaymentTarget) {
+async function alreadyProposed(
+	tx: DbExecutor,
+	context: ChatContext,
+	source: ActionSource,
+	target: PaymentTarget,
+	replaces: string | null
+) {
+	const named = replaces === null ? null : proposalPrefix(replaces)
 	const rows = await tx
 		.select({ target: chatActions.target })
 		.from(chatActions)
@@ -254,46 +275,55 @@ async function alreadyProposed(tx: DbExecutor, context: ChatContext, source: Act
 				eq(chatActions.accountId, context.accountId),
 				eq(chatActions.conversationId, source.conversationId),
 				eq(chatActions.kind, 'change'),
-				or(eq(chatActions.messageId, source.messageId), eq(chatActions.state, 'proposed'))
+				or(eq(chatActions.messageId, source.messageId), eq(chatActions.state, 'proposed')),
+				named === null ? undefined : notLike(sql`${chatActions.id}::text`, `${named}%`)
 			)
 		)
 	return rows.some((row) => {
-		const stored = paymentTarget.safeParse(row.target)
-		return (
-			stored.success &&
-			stored.data.studentId === target.studentId &&
-			stored.data.amountMinor === target.amountMinor &&
-			stored.data.currency === target.currency &&
-			stored.data.paidOn === target.paidOn &&
-			stored.data.lessonsHundredths === target.lessonsHundredths
-		)
+		const batch = paymentsTarget.safeParse(row.target)
+		const single = paymentTarget.safeParse(row.target)
+		const stored = batch.success ? batch.data.payments : single.success ? [single.data] : []
+		return stored.some((payment) => samePayment(payment, target))
 	})
 }
 
-async function preparePayment(
+function samePayment(stored: PaymentTarget, target: PaymentTarget): boolean {
+	return (
+		stored.studentId === target.studentId &&
+		stored.amountMinor === target.amountMinor &&
+		stored.currency === target.currency &&
+		stored.paidOn === target.paidOn &&
+		stored.lessonsHundredths === target.lessonsHundredths
+	)
+}
+
+type PaymentPlan =
+	| { kind: 'ok'; target: PaymentTarget; change: Omit<RecordPaymentChange, 'operation'>; afterMinutes: number | null }
+	| { kind: 'refused'; code: ChangeRefusal }
+
+async function planPayment(
 	tx: DbExecutor,
 	context: ChatContext,
-	source: ActionSource,
-	request: PaymentRequest,
-	cited: Cited
-): Promise<ProposeOutcome> {
+	request: PaymentFields,
+	balances: Map<string, number | null>
+): Promise<PaymentPlan> {
 	const card = await cardOf(tx, request.studentId)
-	if (card === null) return refused('student_not_found')
+	if (card === null) return { kind: 'refused', code: 'student_not_found' }
 	const currency = currencyFor(request.currency, card.currency)
 	const amountMinor = parseMoney(moneyText(request.amountText), currency)
-	if (amountMinor === null) return refused('invalid_amount')
+	if (amountMinor === null) return { kind: 'refused', code: 'invalid_amount' }
 	const rate =
 		card.rateMinor !== null && card.currency !== null ? { rateMinor: card.rateMinor, currency: card.currency } : null
 	let lessonsHundredths = suggestLessons(amountMinor, currency, rate)
 	if (request.lessonsText !== null) {
 		lessonsHundredths = parseLessons(flat(request.lessonsText))
-		if (lessonsHundredths === null) return refused('invalid_lessons')
+		if (lessonsHundredths === null) return { kind: 'refused', code: 'invalid_lessons' }
 	}
 	const zone = context.defaultTimeZone
 	const paidOn = request.paidOn ?? scheduleToday(context.now, zone)
-	if (isAfterScheduleToday(paidOn, context.now, zone)) return refused('date_in_future')
+	if (isAfterScheduleToday(paidOn, context.now, zone)) return { kind: 'refused', code: 'date_in_future' }
 	const note = recordPaymentRequest.shape.note.safeParse(request.note)
-	if (!note.success) return refused('invalid_note')
+	if (!note.success) return { kind: 'refused', code: 'invalid_note' }
 	const input = recordPaymentRequest.safeParse({
 		studentId: card.id,
 		paidOn,
@@ -303,11 +333,14 @@ async function preparePayment(
 		lessonsHundredths,
 		note: note.data,
 	})
-	if (!input.success) return refused('invalid_amount')
-	const facts = (await cardFacts(tx, [card], context)).get(card.id)
-	const balanceMinutes = facts?.balanceMinutes ?? null
+	if (!input.success) return { kind: 'refused', code: 'invalid_amount' }
+	if (!balances.has(card.id))
+		balances.set(card.id, (await cardFacts(tx, [card], context)).get(card.id)?.balanceMinutes ?? null)
+	const balanceMinutes = balances.get(card.id) ?? null
 	const credited = creditedMinutes(input.data.lessonsHundredths, card.defaultLessonMinutes)
 	const counts = card.openingBalanceOn !== null && countsAfterOpening(paidOn, card.openingBalanceOn)
+	const afterMinutes = balanceMinutes === null ? null : counts ? balanceMinutes + credited : balanceMinutes
+	balances.set(card.id, afterMinutes)
 	const target: PaymentTarget = {
 		operation: 'record_payment',
 		studentId: card.id,
@@ -318,8 +351,40 @@ async function preparePayment(
 		note: input.data.note,
 		guard: { cardRevision: card.revision, timeZone: zone },
 	}
-	if (await alreadyProposed(tx, context, source, target)) return refused('already_proposed')
-	await supersede(tx, context, source, target.operation, cited.replaces)
+	return {
+		kind: 'ok',
+		target,
+		afterMinutes,
+		change: {
+			studentId: card.id,
+			studentName: card.displayName,
+			amountMinor: target.amountMinor,
+			currency: target.currency,
+			paidOn: target.paidOn,
+			lessonsHundredths: target.lessonsHundredths,
+			creditedMinutes: credited,
+			lessonMinutes: card.defaultLessonMinutes,
+			note: target.note,
+			balanceMinutes,
+			balanceAfterMinutes: afterMinutes,
+			timeZone: zone,
+		},
+	}
+}
+
+async function preparePayment(
+	tx: DbExecutor,
+	context: ChatContext,
+	source: ActionSource,
+	request: PaymentRequest,
+	cited: Cited
+): Promise<ProposeOutcome> {
+	const plan = await planPayment(tx, context, request, new Map())
+	if (plan.kind === 'refused') return refused(plan.code)
+	const target = plan.target
+	if (await alreadyProposed(tx, context, source, target, cited.replaces)) return refused('already_proposed')
+	await supersede(tx, context, source, 'record_payment', cited.replaces)
+	await supersede(tx, context, source, 'record_payments', cited.replaces)
 	const actionId = await insertAction(tx, {
 		accountId: context.accountId,
 		...source,
@@ -334,21 +399,48 @@ async function preparePayment(
 			type: 'change_proposal',
 			actionId,
 			state: 'proposed',
-			change: {
-				operation: 'record_payment',
-				studentId: card.id,
-				studentName: card.displayName,
-				amountMinor: target.amountMinor,
-				currency: target.currency,
-				paidOn: target.paidOn,
-				lessonsHundredths: target.lessonsHundredths,
-				creditedMinutes: credited,
-				lessonMinutes: card.defaultLessonMinutes,
-				note: target.note,
-				balanceMinutes,
-				balanceAfterMinutes: balanceMinutes === null ? null : counts ? balanceMinutes + credited : balanceMinutes,
-				timeZone: zone,
-			},
+			change: { operation: 'record_payment', ...plan.change },
+			receipt: null,
+		},
+	}
+}
+
+async function preparePayments(
+	tx: DbExecutor,
+	context: ChatContext,
+	source: ActionSource,
+	request: PaymentsRequest,
+	cited: Cited
+): Promise<ProposeOutcome> {
+	const balances = new Map<string, number | null>()
+	const targets: PaymentTarget[] = []
+	const changes: Omit<RecordPaymentChange, 'operation'>[] = []
+	for (const [index, item] of request.payments.entries()) {
+		const plan = await planPayment(tx, context, item, balances)
+		if (plan.kind === 'refused') return { kind: 'refused', code: plan.code, index }
+		if (await alreadyProposed(tx, context, source, plan.target, cited.replaces))
+			return { kind: 'refused', code: 'already_proposed', index }
+		targets.push(plan.target)
+		changes.push(plan.change)
+	}
+	const target: PaymentsTarget = { operation: 'record_payments', payments: targets }
+	await supersede(tx, context, source, 'record_payment', cited.replaces)
+	await supersede(tx, context, source, 'record_payments', cited.replaces)
+	const actionId = await insertAction(tx, {
+		accountId: context.accountId,
+		...source,
+		kind: 'change',
+		state: 'proposed',
+		target,
+		result: { kind: 'proposed' },
+	})
+	return {
+		kind: 'proposed',
+		block: {
+			type: 'change_proposal',
+			actionId,
+			state: 'proposed',
+			change: { operation: 'record_payments', payments: changes },
 			receipt: null,
 		},
 	}
@@ -391,6 +483,8 @@ async function prepare(
 	switch (request.operation) {
 		case 'record_payment':
 			return preparePayment(tx, context, source, request, cited)
+		case 'record_payments':
+			return preparePayments(tx, context, source, request, cited)
 		case 'delete_payment':
 		case 'remove_entry':
 			return stage(tx, context, source, await previewDeletion(tx, context, request))
@@ -465,7 +559,7 @@ async function settle(
 	tx: DbExecutor,
 	actionId: string,
 	state: 'applied' | 'refused',
-	result: { kind: 'applied' | 'declined' | 'stale' | 'failed'; issue?: ChatChangeIssue },
+	result: { kind: 'applied' | 'declined' | 'stale' | 'failed'; issue?: ChatChangeIssue; index?: number },
 	after?: unknown
 ) {
 	await tx
@@ -495,6 +589,39 @@ async function applyPayment(tx: DbExecutor, context: ChatContext, action: Action
 	await settle(tx, action.id, 'applied', { kind: 'applied' }, { paymentId: payment.id })
 }
 
+async function applyPayments(tx: DbExecutor, context: ChatContext, action: ActionRow, target: PaymentsTarget) {
+	const zone = target.payments[0]!.guard.timeZone
+	const time = await lockTeacherTimeContext(tx, context.accountId, zone, context.now)
+	if (!time.ok) return settle(tx, action.id, 'refused', { kind: 'stale', issue: 'time_zone_changed' })
+	const cards = new Map<string, { id: string; defaultLessonMinutes: number; revision: number }>()
+	for (const [index, payment] of target.payments.entries()) {
+		const known = cards.get(payment.studentId)
+		const [card] = known
+			? [known]
+			: await tx
+					.select({ id: students.id, defaultLessonMinutes: students.defaultLessonMinutes, revision: students.revision })
+					.from(students)
+					.where(eq(students.id, payment.studentId))
+					.for('share')
+		if (!card) return settle(tx, action.id, 'refused', { kind: 'stale', issue: 'not_found', index })
+		if (card.revision !== payment.guard.cardRevision)
+			return settle(tx, action.id, 'refused', { kind: 'stale', issue: 'student_changed', index })
+		cards.set(card.id, card)
+	}
+	const paymentIds: string[] = []
+	for (const payment of target.payments) {
+		const row = await insertPayment(tx, cards.get(payment.studentId)!, {
+			paidOn: payment.paidOn,
+			amountMinor: payment.amountMinor,
+			currency: payment.currency,
+			lessonsHundredths: payment.lessonsHundredths,
+			note: payment.note,
+		})
+		paymentIds.push(row.id)
+	}
+	await settle(tx, action.id, 'applied', { kind: 'applied' }, { studentId: target.payments[0]!.studentId, paymentIds })
+}
+
 async function applyChange(tx: DbExecutor, context: ChatContext, action: ActionRow) {
 	const parsed = storedTarget.safeParse(action.target)
 	if (!parsed.success) {
@@ -504,6 +631,7 @@ async function applyChange(tx: DbExecutor, context: ChatContext, action: ActionR
 	}
 	const target = parsed.data
 	if (target.operation === 'record_payment') return applyPayment(tx, context, action, target)
+	if (target.operation === 'record_payments') return applyPayments(tx, context, action, target)
 	if (target.operation === 'review_offer') return settle(tx, action.id, 'applied', { kind: 'applied' })
 	const applied =
 		target.operation === 'update_block' || target.operation === 'delete_block'

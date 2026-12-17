@@ -218,6 +218,12 @@ function schemaCounts(schema: SchemaShape): { optional: number; union: number } 
 	for (const [key, property] of Object.entries(properties)) {
 		if (isRecord(property) && (Array.isArray(property.type) || 'anyOf' in property)) union++
 		if (!required.has(key)) optional++
+		const nested = isRecord(property) ? (isRecord(property.items) ? property.items : property) : null
+		if (nested !== null && isRecord(nested.properties)) {
+			const inner = schemaCounts(nested as SchemaShape)
+			optional += inner.optional
+			union += inner.union
+		}
 	}
 	return { optional, union }
 }

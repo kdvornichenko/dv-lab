@@ -1,12 +1,14 @@
 'use client'
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 import {
 	Archive,
 	ArrowDown,
 	ArrowRight,
 	Check,
+	ChevronDown,
+	ChevronUp,
 	Info,
 	LoaderCircle,
 	MessageSquare,
@@ -29,12 +31,14 @@ import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner'
 import { Button } from '@/components/ui/button'
 import { useMainTimeZone } from '@/lib/main-time-zone'
 import { formatDate, formatFullDate, yearInZone } from '@/lib/schedule-format'
-import { changeReceiptHref } from '@/lib/schedule-links'
+import { changeReceiptHref, studentHref } from '@/lib/schedule-links'
 import { offsetLabel, zoneName } from '@/lib/time-zones'
+import { cn } from '@/lib/utils'
 
 import { LESSON_MINUTES_DEFAULT, type ChatChange, type ChatChangeProposalBlock } from '@dv-lab/contracts'
 import { balancePhrase, formatHundredths, formatMoney } from '@dv-lab/core'
 
+import { TextLink } from './agent-links'
 import type { ChangeHandlers } from './messages'
 
 const ReplacedIcon = ({ strokeWidth }: { strokeWidth?: number }) => <ArrowDown size={16} strokeWidth={strokeWidth} />
@@ -55,6 +59,14 @@ export function Spinner({ size }: { size?: number }) {
 
 function wordsOf(change: ChatChange): Words {
 	switch (change.operation) {
+		case 'record_payments':
+			return {
+				question: `Record ${change.payments.length} payments?`,
+				confirm: `Record ${change.payments.length} payments`,
+				decline: "Don't record these payments",
+				busy: `Recording ${change.payments.length} payments…`,
+				icon: Wallet,
+			}
 		case 'record_payment':
 			return {
 				question: `Record ${change.studentName}'s payment?`,
@@ -142,7 +154,7 @@ function wordsOf(change: ChatChange): Words {
 	}
 }
 
-function lessonsText(hundredths: number): string {
+export function lessonsText(hundredths: number): string {
 	return `${formatHundredths(hundredths)} ${hundredths === 100 ? 'lesson' : 'lessons'}`
 }
 
@@ -389,6 +401,13 @@ function Rows({ change }: { change: ChatChange }) {
 	switch (change.operation) {
 		case 'record_payment':
 			return <PaymentRows change={change} />
+		case 'record_payments':
+			return (
+				<>
+					<BatchTotal payments={change.payments} />
+					<BatchPayments change={change} ids={null} />
+				</>
+			)
 		case 'create_card':
 			return (
 				<>
@@ -470,6 +489,10 @@ function Rows({ change }: { change: ChatChange }) {
 
 function Notes({ change }: { change: ChatChange }) {
 	switch (change.operation) {
+		case 'record_payments':
+			return (
+				<Caption>{`All ${change.payments.length} payments are recorded together or not at all. Each balance is recalculated.`}</Caption>
+			)
 		case 'record_payment':
 			return (
 				<Caption>
@@ -540,6 +563,8 @@ function appliedLine(change: ChatChange, zone: string): string | null {
 		}
 		case 'set_details':
 			return `${change.studentName}: ${change.fields.map(detailApplied).join(', ')}.`
+		case 'record_payments':
+			return 'Recorded together. Each balance is the one after these payments.'
 		default:
 			return `${change.studentName}.`
 	}
@@ -549,6 +574,8 @@ function appliedTitle(change: ChatChange): string {
 	switch (change.operation) {
 		case 'record_payment':
 			return 'Payment recorded.'
+		case 'record_payments':
+			return `${change.payments.length} payments recorded.`
 		case 'create_card':
 			return 'Student card created.'
 		case 'set_rate':
@@ -576,6 +603,8 @@ function receiptLabel(change: ChatChange): { label: string; icon: LucideIcon } {
 	switch (change.operation) {
 		case 'record_payment':
 			return { label: 'Edit payment', icon: Pencil }
+		case 'record_payments':
+			return { label: 'View payments', icon: ArrowRight }
 		case 'create_card':
 		case 'archive_card':
 			return { label: 'Open student', icon: ArrowRight }
@@ -594,13 +623,161 @@ function receiptLabel(change: ChatChange): { label: string; icon: LucideIcon } {
 }
 
 function targetName(change: ChatChange): string {
+	if (change.operation === 'record_payments') return change.payments.map((payment) => payment.studentName).join(', ')
 	return change.operation === 'create_card' ? change.displayName : change.studentName
 }
 
 function failedTitle(change: ChatChange): string {
+	if (change.operation === 'record_payments') return 'These payments were not recorded. Nothing was changed.'
 	return change.operation === 'record_payment'
 		? 'This payment was not recorded. Nothing was changed.'
 		: 'This change was not applied. Review the details before trying again.'
+}
+
+type Payment = Change<'record_payments'>['payments'][number]
+
+const BATCH_VISIBLE = 3
+
+function totals(payments: readonly Payment[]): string {
+	const sums = new Map<Payment['currency'], number>()
+	for (const payment of payments) sums.set(payment.currency, (sums.get(payment.currency) ?? 0) + payment.amountMinor)
+	return [...sums].map(([currency, amount]) => formatMoney(amount, currency)).join(' · ')
+}
+
+function BatchBalance({ payment, now }: { payment: Payment; now: number | null | undefined }) {
+	if (payment.balanceMinutes === null || payment.balanceAfterMinutes === null)
+		return (
+			<span className="inline-flex flex-wrap items-center gap-1">
+				Balance <StudentBalance minutes={null} lessonMinutes={payment.lessonMinutes} />
+			</span>
+		)
+	if (now !== undefined)
+		return (
+			<span className="inline-flex flex-wrap items-center gap-1">
+				Balance after
+				<span className="rounded-md bg-active px-1">
+					<StudentBalance minutes={now} lessonMinutes={payment.lessonMinutes} />
+				</span>
+			</span>
+		)
+	if (payment.balanceMinutes === payment.balanceAfterMinutes)
+		return (
+			<span className="inline-flex flex-wrap items-center gap-1">
+				Balance stays <StudentBalance minutes={payment.balanceMinutes} lessonMinutes={payment.lessonMinutes} />
+			</span>
+		)
+	return (
+		<PaymentBalance
+			current={payment.balanceMinutes}
+			after={payment.balanceAfterMinutes}
+			lessonMinutes={payment.lessonMinutes}
+		/>
+	)
+}
+
+function BatchPaymentItem({
+	payment,
+	paymentId,
+	now,
+}: {
+	payment: Payment
+	paymentId: string | null | undefined
+	now: number | null | undefined
+}) {
+	const year = yearInZone(new Date(), payment.timeZone)
+	const applied = paymentId !== undefined
+	const name = applied ? (
+		<TextLink
+			href={studentHref(payment.studentId, { tab: 'payments', ...(paymentId === null ? {} : { payment: paymentId }) })}
+			className="text-body font-medium wrap-anywhere text-foreground"
+		>
+			{payment.studentName}
+		</TextLink>
+	) : (
+		<p className="min-w-0 text-body font-medium wrap-anywhere text-foreground">{payment.studentName}</p>
+	)
+	return (
+		<li data-slot="payment-batch-item" className="flex flex-col gap-0.5 border-b border-border py-2.5">
+			<div className="flex items-start gap-3">
+				<div className="min-w-0 flex-1">{name}</div>
+				<p className="shrink-0 text-body whitespace-nowrap text-foreground tabular-nums">
+					{formatMoney(payment.amountMinor, payment.currency)}
+				</p>
+			</div>
+			<p className="flex flex-wrap items-center gap-x-1 text-caption text-muted-foreground tabular-nums">
+				<span>{formatDate(payment.paidOn, year)}</span>
+				<span aria-hidden>·</span>
+				<span>{payment.lessonsHundredths === null ? 'No lesson credit' : lessonsText(payment.lessonsHundredths)}</span>
+				<span aria-hidden>·</span>
+				<BatchBalance payment={payment} now={now} />
+			</p>
+			{payment.note === null ? null : (
+				<p className="truncate text-caption text-muted-foreground" title={payment.note}>
+					{payment.note}
+				</p>
+			)}
+		</li>
+	)
+}
+
+function BatchPayments({ change, ids }: { change: Change<'record_payments'>; ids: readonly string[] | null }) {
+	const [open, setOpen] = useState(false)
+	const listId = useId()
+	const { payments } = change
+	const many = payments.length > BATCH_VISIBLE
+	const shown = many && !open ? payments.slice(0, BATCH_VISIBLE) : payments
+	const latest = new Map(payments.map((payment) => [payment.studentId, payment.balanceAfterMinutes]))
+	return (
+		<>
+			<div className="pl-6">
+				<ul id={listId} className="border-t border-border">
+					{shown.map((payment, index) => (
+						<BatchPaymentItem
+							key={`${payment.studentId}-${index}`}
+							payment={payment}
+							paymentId={ids === null ? undefined : (ids[index] ?? null)}
+							now={ids === null ? undefined : latest.get(payment.studentId)}
+						/>
+					))}
+				</ul>
+			</div>
+			{many ? (
+				<div className="pl-6">
+					<Button
+						variant="secondary"
+						size="compact"
+						className={cn('text-caption text-muted-foreground', TOUCH)}
+						trailingIcon={open ? ChevronUp : ChevronDown}
+						aria-expanded={open}
+						aria-controls={listId}
+						onClick={() => setOpen((value) => !value)}
+					>
+						{open ? 'Show fewer payments' : `Show all ${payments.length} payments`}
+					</Button>
+				</div>
+			) : null}
+		</>
+	)
+}
+
+function BatchTotal({ payments }: { payments: readonly Payment[] }) {
+	return (
+		<div className="grid grid-cols-[104px_minmax(0,1fr)] gap-2 pl-6">
+			<p className="pt-0.5 text-caption text-muted-foreground">Total</p>
+			<p className="min-w-0 text-body wrap-anywhere text-foreground tabular-nums">{totals(payments)}</p>
+		</div>
+	)
+}
+
+function batchStaleLine(block: ChatChangeProposalBlock): string {
+	const named =
+		block.change.operation === 'record_payments' && block.issueIndex !== undefined
+			? block.change.payments[block.issueIndex]
+			: undefined
+	if (named === undefined) return 'Ask again to use the current details.'
+	return block.issue === 'not_found'
+		? `${named.studentName} is no longer available. Ask again to use the current details.`
+		: `${named.studentName}'s details changed after the proposal. Ask again to use the current details.`
 }
 
 export function ChangeProposal({
@@ -670,7 +847,7 @@ export function ChangeProposal({
 				<BannerTitle>
 					{stale ? 'This proposal is out of date. Nothing was changed.' : failedTitle(block.change)}
 				</BannerTitle>
-				{stale ? <BannerDescription>Ask again to use the current details.</BannerDescription> : null}
+				{stale ? <BannerDescription>{batchStaleLine(block)}</BannerDescription> : null}
 			</Banner>
 		)
 	}
@@ -713,6 +890,9 @@ export function ChangeProposal({
 					<div ref={status} tabIndex={-1} role="status" className="flex flex-col gap-2 outline-none">
 						<Header icon={<Check size={16} aria-hidden />} text={appliedTitle(block.change)} />
 						{applied === null ? null : <Caption>{applied}</Caption>}
+						{block.change.operation === 'record_payments' ? (
+							<BatchPayments change={block.change} ids={block.receipt?.paymentIds ?? []} />
+						) : null}
 						{href === null ? null : (
 							<div className="flex flex-wrap gap-2 pl-6">
 								<Button

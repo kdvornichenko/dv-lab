@@ -218,7 +218,15 @@ function ask(conversationId, studentId, name, text, input, answer = QUIET) {
 		note: null,
 		...input,
 	}
-	return askTool(conversationId, 'propose_payment', payment, text, { studentId, name }, answer)
+	const { replaces, ...item } = payment
+	return askTool(
+		conversationId,
+		'propose_payment',
+		{ ...(replaces === undefined ? {} : { replaces }), payments: [item] },
+		text,
+		{ studentId, name },
+		answer
+	)
 }
 
 async function askTool(conversationId, tool, input, text, mention = null, answer = QUIET) {
@@ -616,11 +624,170 @@ async function payment() {
 		JSON.stringify({ removed: removed.status, left, late: late.status })
 	)
 
+	await batches(zone, today)
+
 	const note = sql(
 		`insert into chat_actions (account_id, conversation_id, message_id, kind, state, result) values (${quote(accountId)}, ${quote(first)}, ${quote(proposed.teacherId)}, 'note', 'applied', '{"kind":"applied"}') returning id`
 	).rows[0].id
 	const noteDecline = await decline(note)
 	check('a note action cannot be declined', noteDecline.status === 409, String(noteDecline.status))
+}
+
+const batchItem = (studentId, amount) => ({
+	student_id: studentId,
+	amount_text: amount,
+	currency: null,
+	paid_on: null,
+	lessons_text: null,
+	note: null,
+})
+
+async function batches(zone, today) {
+	const opening = { lessonsHundredths: 200, on: core.addDays(today, -1), expectedDefaultTimeZone: zone }
+	const nameF = `${PREFIX}6`
+	const nameG = `${PREFIX}7`
+	const cardF = await card(nameF, { opening })
+	const cardG = await card(nameG, { opening })
+	const chat = await conversation()
+	const text = `@${nameF} заплатил 8000 и ещё 4000, ${nameG} 8000`
+	const proposed = await askTool(
+		chat,
+		'propose_payment',
+		{ payments: [batchItem(cardF, '8000'), batchItem(cardF, '4000'), batchItem(cardG, '8000')] },
+		text,
+		{ studentId: cardF, name: nameF }
+	)
+	const rows = actionsOf(proposed.teacherId)
+	const change = proposed.block?.change
+	const [one, two, three] = change?.payments ?? []
+	check(
+		'a payment batch is one proposed action with one block and writes no payment',
+		rows.length === 1 &&
+			rows[0].state === 'proposed' &&
+			proposed.reply.blocks.filter((block) => block.type === 'change_proposal').length === 1 &&
+			change?.operation === 'record_payments' &&
+			change.payments.length === 3 &&
+			paymentsOf(cardF).length === 0 &&
+			paymentsOf(cardG).length === 0,
+		JSON.stringify({ rows, change })
+	)
+	check(
+		'the second payment of the same student starts from the balance after the first',
+		one?.studentId === cardF &&
+			two?.studentId === cardF &&
+			three?.studentId === cardG &&
+			two.balanceMinutes === one.balanceAfterMinutes &&
+			three.balanceMinutes === one.balanceMinutes,
+		JSON.stringify(change?.payments)
+	)
+	const applied = await confirm(proposed.block.actionId)
+	const paidF = paymentsOf(cardF)
+	const paidG = paymentsOf(cardG)
+	const ids = applied.json?.block?.receipt?.paymentIds ?? []
+	check(
+		'Record 3 payments writes all three and the receipt names them in order',
+		valid(applied) &&
+			applied.json.block.state === 'applied' &&
+			paidF.length === 2 &&
+			paidG.length === 1 &&
+			ids.length === 3 &&
+			ids[0] === paidF[0].id &&
+			ids[1] === paidF[1].id &&
+			ids[2] === paidG[0].id,
+		JSON.stringify({ block: applied.json?.block, paidF, paidG })
+	)
+	const again = await confirm(proposed.block.actionId)
+	check(
+		'a repeated confirm of the batch writes nothing',
+		valid(again) && paymentsOf(cardF).length === 2 && paymentsOf(cardG).length === 1
+	)
+
+	const nameH = `${PREFIX}8`
+	const nameI = `${PREFIX}9`
+	const cardH = await card(nameH)
+	const cardI = await card(nameI)
+	const pair = await askTool(
+		chat,
+		'propose_payment',
+		{ payments: [batchItem(cardH, '8000'), batchItem(cardI, '8000')] },
+		`@${nameH} 8000, ${nameI} 8000`,
+		{ studentId: cardH, name: nameH }
+	)
+	const edited = await as('PATCH', `/students/${cardI}`, {
+		displayName: nameI,
+		rateMinor: 400000,
+		currency: 'RUB',
+		defaultLessonMinutes: 60,
+		parent: null,
+		level: null,
+		goals: 'Goals after the proposal',
+		timeZone: null,
+	})
+	if (edited.status !== 200) throw new Error(`card edit returned ${edited.status}`)
+	const stale = await confirm(pair.block.actionId)
+	check(
+		'one changed card makes the whole batch stale, names its index and records none',
+		valid(stale) &&
+			stale.json.block.state === 'stale' &&
+			stale.json.block.issue === 'student_changed' &&
+			stale.json.block.issueIndex === 1 &&
+			paymentsOf(cardH).length === 0 &&
+			paymentsOf(cardI).length === 0,
+		JSON.stringify(stale.json)
+	)
+
+	const waiting = await askTool(
+		chat,
+		'propose_payment',
+		{ payments: [batchItem(cardH, '8000'), batchItem(cardI, '8000')] },
+		`@${nameH} 8000, ${nameI} 8000 снова`,
+		{ studentId: cardH, name: nameH }
+	)
+	const corrected = await askTool(
+		chat,
+		'propose_payment',
+		{
+			replaces: `p${waiting.block?.actionId.slice(0, 8)}`,
+			payments: [batchItem(cardH, '8000'), batchItem(cardI, '9000')],
+		},
+		`@${nameH} нет, ${nameI} заплатил 9000`,
+		{ studentId: cardH, name: nameH }
+	)
+	const replacedBatch = sql(
+		`select state, result->>'issue' as issue from chat_actions where id = ${quote(waiting.block?.actionId)}`
+	).rows[0]
+	check(
+		'a corrected batch with replaces is proposed and the waiting batch becomes replaced',
+		corrected.block?.change.operation === 'record_payments' &&
+			corrected.block.change.payments[1].amountMinor === 900000 &&
+			replacedBatch?.state === 'refused' &&
+			replacedBatch.issue === 'replaced',
+		JSON.stringify({ tool: corrected.tool, replacedBatch })
+	)
+	const single = await ask(chat, cardI, nameI, `@${nameI} заплатил 9500`, {
+		amount_text: '9500',
+		replaces: `p${corrected.block?.actionId.slice(0, 8)}`,
+	})
+	const replacedBySingle = sql(`select state from chat_actions where id = ${quote(corrected.block?.actionId)}`).rows[0]
+	check(
+		'a single payment with replaces replaces a waiting batch, so only one proposal waits',
+		single.block?.change.operation === 'record_payment' && replacedBySingle?.state === 'refused',
+		JSON.stringify({ tool: single.tool, replacedBySingle })
+	)
+	await decline(single.block?.actionId)
+
+	const many = await askTool(
+		chat,
+		'propose_payment',
+		{ payments: Array.from({ length: 21 }, () => batchItem(cardH, '100')) },
+		`@${nameH} 21 оплата`,
+		{ studentId: cardH, name: nameH }
+	)
+	check(
+		'more than 20 payments is a tool error without an action',
+		many.tool?.is_error === true && many.block === null && actionsOf(many.teacherId).length === 0,
+		JSON.stringify(many.tool)
+	)
 }
 
 const QUIET_CARD = 'I prepared the change. Confirm it below.'
@@ -1605,12 +1772,16 @@ const FEEDBACK = [
 ].join('')
 
 const paymentInput = (studentId) => ({
-	student_id: studentId,
-	amount_text: '8000',
-	currency: null,
-	paid_on: null,
-	lessons_text: null,
-	note: null,
+	payments: [
+		{
+			student_id: studentId,
+			amount_text: '8000',
+			currency: null,
+			paid_on: null,
+			lessons_text: null,
+			note: null,
+		},
+	],
 })
 
 async function send(conversationId, text) {
@@ -1738,7 +1909,7 @@ async function essay() {
 	fake.script.push(
 		use('essay_feedback', { task: 'task2' }),
 		use('essay_feedback', { task: null }),
-		use('mark_lesson', { student_id: studentId, outcome: 'done', date: null, time: null }),
+		use('mark_lesson', { marks: [{ student_id: studentId, outcome: 'done', date: null, time: null }] }),
 		use('propose_payment', paymentInput(studentId)),
 		use('open_page', { kind: 'payments', student_id: studentId, date: null, tab: null, dialog: null }),
 		say('Grammar needs more practice with articles. Overall it would score 7.')
