@@ -2,8 +2,8 @@
 
 import { useEffect, useRef } from 'react'
 
-import { m, useReducedMotion } from 'motion/react'
 import { AlertCircle, RefreshCw, Users } from 'lucide-react'
+import { m, useReducedMotion } from 'motion/react'
 
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
