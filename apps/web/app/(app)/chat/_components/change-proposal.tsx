@@ -1,14 +1,12 @@
 'use client'
 
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 import {
 	Archive,
 	ArrowDown,
 	ArrowRight,
 	Check,
-	ChevronDown,
-	ChevronUp,
 	Info,
 	LoaderCircle,
 	MessageSquare,
@@ -33,12 +31,12 @@ import { useMainTimeZone } from '@/lib/main-time-zone'
 import { formatDate, formatFullDate, yearInZone } from '@/lib/schedule-format'
 import { changeReceiptHref, studentHref } from '@/lib/schedule-links'
 import { offsetLabel, zoneName } from '@/lib/time-zones'
-import { cn } from '@/lib/utils'
 
 import { LESSON_MINUTES_DEFAULT, type ChatChange, type ChatChangeProposalBlock } from '@dv-lab/contracts'
 import { balancePhrase, formatHundredths, formatMoney } from '@dv-lab/core'
 
 import { TextLink } from './agent-links'
+import { ShowAll, useBatchList } from './batch-list'
 import type { ChangeHandlers } from './messages'
 
 const ReplacedIcon = ({ strokeWidth }: { strokeWidth?: number }) => <ArrowDown size={16} strokeWidth={strokeWidth} />
@@ -636,8 +634,6 @@ function failedTitle(change: ChatChange): string {
 
 type Payment = Change<'record_payments'>['payments'][number]
 
-const BATCH_VISIBLE = 3
-
 function totals(payments: readonly Payment[]): string {
 	const sums = new Map<Payment['currency'], number>()
 	for (const payment of payments) sums.set(payment.currency, (sums.get(payment.currency) ?? 0) + payment.amountMinor)
@@ -721,11 +717,9 @@ function BatchPaymentItem({
 }
 
 function BatchPayments({ change, ids }: { change: Change<'record_payments'>; ids: readonly string[] | null }) {
-	const [open, setOpen] = useState(false)
-	const listId = useId()
 	const { payments } = change
-	const many = payments.length > BATCH_VISIBLE
-	const shown = many && !open ? payments.slice(0, BATCH_VISIBLE) : payments
+	const list = useBatchList(payments)
+	const { listId, shown } = list
 	const latest = new Map(payments.map((payment) => [payment.studentId, payment.balanceAfterMinutes]))
 	return (
 		<>
@@ -741,21 +735,7 @@ function BatchPayments({ change, ids }: { change: Change<'record_payments'>; ids
 					))}
 				</ul>
 			</div>
-			{many ? (
-				<div className="pl-6">
-					<Button
-						variant="secondary"
-						size="compact"
-						className={cn('text-caption text-muted-foreground', TOUCH)}
-						trailingIcon={open ? ChevronUp : ChevronDown}
-						aria-expanded={open}
-						aria-controls={listId}
-						onClick={() => setOpen((value) => !value)}
-					>
-						{open ? 'Show fewer payments' : `Show all ${payments.length} payments`}
-					</Button>
-				</div>
-			) : null}
+			<ShowAll list={list} more={`Show all ${payments.length} payments`} fewer="Show fewer payments" />
 		</>
 	)
 }

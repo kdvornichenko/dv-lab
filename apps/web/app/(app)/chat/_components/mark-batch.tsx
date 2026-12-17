@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 
-import { Check, ChevronDown, ChevronUp, Info, TriangleAlert, Undo2, UserX } from 'lucide-react'
+import { Check, Info, TriangleAlert, Undo2, UserX } from 'lucide-react'
 
 import { Panel } from '@/components/app/layout-parts'
 import { useSecondZone } from '@/components/app/time-zone-picker'
@@ -15,10 +15,9 @@ import { cn } from '@/lib/utils'
 import type { ChatActionResultBlock, ChatMarkBatchBlock, ChatMarkBatchItem } from '@dv-lab/contracts'
 
 import { UNDO_CONFLICT } from './action-result'
+import { ShowAll, useBatchList } from './batch-list'
 import { Spinner, TOUCH, lessonsText } from './change-proposal'
 import { refusalNotice } from './refusal-notice'
-
-const VISIBLE = 3
 
 function plural(count: number, one: string, many: string): string {
 	return `${count} ${count === 1 ? one : many}`
@@ -176,7 +175,6 @@ export function MarkBatch({
 }) {
 	const firstZone = block.items.find((item) => item.state === 'marked')?.result.timeZone ?? null
 	const [secondZone] = useSecondZone(firstZone)
-	const [open, setOpen] = useState(false)
 	const [undoingAll, setUndoingAll] = useState(false)
 	const status = useRef<HTMLDivElement>(null)
 	const results = block.items.flatMap((item) => (item.state === 'marked' ? [item.result] : []))
@@ -188,7 +186,8 @@ export function MarkBatch({
 	const stale = results.filter((result) => result.undo === 'stale').length
 	const kept = results.length - undone
 	const failed = block.items.length - results.length
-	const listId = `marks-${results[0]?.actionId ?? 'batch'}`
+	const list = useBatchList(block.items)
+	const { shown, listId } = list
 
 	useEffect(() => {
 		if (previous.current && !pending) status.current?.focus()
@@ -229,8 +228,6 @@ export function MarkBatch({
 				]
 					.filter((part) => part !== null)
 					.join(' ')
-	const many = block.items.length > VISIBLE
-	const shown = many && !open ? block.items.slice(0, VISIBLE) : block.items
 
 	return (
 		<Panel>
@@ -282,21 +279,7 @@ export function MarkBatch({
 								)}
 							</ul>
 						</div>
-						{many ? (
-							<div className="pl-6">
-								<Button
-									variant="secondary"
-									size="compact"
-									className={cn('text-caption text-muted-foreground', TOUCH)}
-									trailingIcon={open ? ChevronUp : ChevronDown}
-									aria-expanded={open}
-									aria-controls={listId}
-									onClick={() => setOpen((value) => !value)}
-								>
-									{open ? 'Show fewer lessons' : `Show all ${block.items.length} lessons`}
-								</Button>
-							</div>
-						) : null}
+						<ShowAll list={list} more={`Show all ${block.items.length} lessons`} fewer="Show fewer lessons" />
 					</>
 				)}
 			</div>

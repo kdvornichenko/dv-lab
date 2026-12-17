@@ -21,6 +21,7 @@ import {
 	REVIEW_COMMAND_TEXT,
 	type ChatBlock,
 	type ChatClarifyBlock,
+	type ChatNoteChangeBlock,
 	type ChatMessage,
 	type ChatRefusedBlock,
 	type MentionBinding,
@@ -33,7 +34,7 @@ import { CalendarEvents } from './calendar-events'
 import { CalendarProposal } from './calendar-proposal'
 import { ChangeProposal } from './change-proposal'
 import { ChatHelp } from './chat-help'
-import { ChatNoteChange } from './chat-note-change'
+import { ChatNoteBatch, ChatNoteChange, groupsWithNotes } from './chat-note-change'
 import { ChatProgress } from './chat-progress'
 import { ReviewFailed, ReviewOffer, ReviewResult, type ReviewHandlers } from './chat-review'
 import { CommandBlock } from './command-block'
@@ -194,6 +195,27 @@ function Clarify({
 				</ul>
 			</div>
 		</Panel>
+	)
+}
+
+type Shown =
+	{ kind: 'block'; block: ChatBlock; index: number } | { kind: 'notes'; blocks: ChatNoteChangeBlock[]; index: number }
+
+function withNoteGroups(blocks: readonly ChatBlock[]): Shown[] {
+	const shown: Shown[] = []
+	blocks.forEach((block, index) => {
+		const last = shown.at(-1)
+		if (block.type === 'note_change' && groupsWithNotes(block)) {
+			if (last?.kind === 'notes' && last.blocks[0]?.studentId === block.studentId) last.blocks.push(block)
+			else shown.push({ kind: 'notes', blocks: [block], index })
+			return
+		}
+		shown.push({ kind: 'block', block, index })
+	})
+	return shown.map((item) =>
+		item.kind === 'notes' && item.blocks.length === 1 && item.blocks[0] !== undefined
+			? { kind: 'block', block: item.blocks[0], index: item.index }
+			: item
 	)
 }
 
@@ -543,26 +565,27 @@ export function Messages({
 							/>
 							<ReplyText message={message} active={active} onAsk={replies.onAsk} />
 							{active?.messageId === message.id && active.stopping ? <Working label="Stopping reply…" /> : null}
-							{message.blocks
-								.filter((block) => block.type !== 'essay')
-								.map((block, index) => (
+							{withNoteGroups(message.blocks.filter((block) => block.type !== 'essay')).map((item) =>
+								item.kind === 'notes' ? (
+									<ChatNoteBatch key={item.blocks[0]?.actionId} blocks={item.blocks} onUndo={onUndo} />
+								) : (
 									<Block
 										key={
-											block.type === 'action_result' ||
-											block.type === 'calendar_proposal' ||
-											block.type === 'change_proposal' ||
-											block.type === 'note_change' ||
-											block.type === 'review_offer' ||
-											block.type === 'review_result'
-												? block.actionId
-												: `${message.id}-${index}`
+											item.block.type === 'action_result' ||
+											item.block.type === 'calendar_proposal' ||
+											item.block.type === 'change_proposal' ||
+											item.block.type === 'note_change' ||
+											item.block.type === 'review_offer' ||
+											item.block.type === 'review_result'
+												? item.block.actionId
+												: `${message.id}-${item.index}`
 										}
-										block={block}
+										block={item.block}
 										choice={
-											block.type === 'clarify'
+											item.block.type === 'clarify'
 												? choiceState(
-														block,
-														messages.slice(messageIndex + 1).find((item) => item.role === 'teacher') ?? null,
+														item.block,
+														messages.slice(messageIndex + 1).find((next) => next.role === 'teacher') ?? null,
 														messageIndex < messages.length - 1
 													)
 												: { kind: 'waiting' }
@@ -574,12 +597,13 @@ export function Messages({
 										reviews={reviews}
 										replies={replies}
 										followUp={
-											block.type === 'facts' && !followedUp(messages, messageIndex, block.facts.student.id)
+											item.block.type === 'facts' && !followedUp(messages, messageIndex, item.block.facts.student.id)
 												? { busy: replies.busy, onSend: replies.onFollowUp }
 												: undefined
 										}
 									/>
-								))}
+								)
+							)}
 							<UnfinishedReview
 								messages={messages}
 								index={messageIndex}
