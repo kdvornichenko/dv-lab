@@ -135,16 +135,18 @@ function NotMarkedRow({
 	const reason =
 		item.reason === 'ambiguous'
 			? 'More than one lesson matches. Mark it in Today.'
-			: refusalNotice(
-					{
-						type: 'refused',
-						code: item.reason,
-						kind: 'mark',
-						...(item.lessonStartsAt === undefined ? {} : { lessonStartsAt: item.lessonStartsAt }),
-						...(item.timeZone === undefined ? {} : { timeZone: item.timeZone }),
-					},
-					secondZone
-				).title
+			: item.reason === 'not_found'
+				? 'No started lesson at this time.'
+				: refusalNotice(
+						{
+							type: 'refused',
+							code: item.reason,
+							kind: 'mark',
+							...(item.lessonStartsAt === undefined ? {} : { lessonStartsAt: item.lessonStartsAt }),
+							...(item.timeZone === undefined ? {} : { timeZone: item.timeZone }),
+						},
+						secondZone
+					).title
 	return (
 		<li
 			data-slot="mark-batch-item"
