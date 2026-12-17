@@ -1,7 +1,7 @@
 'use client'
 
-import { m, useReducedMotion } from 'motion/react'
 import { MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import { m, useReducedMotion } from 'motion/react'
 
 import { Panel } from '@/components/app/layout-parts'
 import { DotShape } from '@/components/app/status-dot'

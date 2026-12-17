@@ -126,5 +126,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 		hide,
 		toggle,
 	}
-	return <ChatContext.Provider value={{ chat, composer, panel, signal, star: { open: starOpen, setOpen: setStarOpen } }}>{children}</ChatContext.Provider>
+	return (
+		<ChatContext.Provider value={{ chat, composer, panel, signal, star: { open: starOpen, setOpen: setStarOpen } }}>
+			{children}
+		</ChatContext.Provider>
+	)
 }
